@@ -1,0 +1,1838 @@
+{% extends "layout/base.html" %}
+{% block title %}Product Trends{% endblock %}
+{% block content %}
+<script>
+  window.PAGE_PERIOD_LABEL = {{ period_label | tojson }};
+  window.PAGE_FILTER_CONFIG = {
+    level: 'product',
+    dept_id: {{ dept_id | tojson }},
+    dept_name: {{ dept_name | tojson }},
+    cat_id: {{ cat_id | tojson }},
+    cat_name: {{ cat_name | tojson }},
+    class_id: {{ class_id | tojson }},
+    class_name: {{ class_name | tojson }},
+    time_period: {{ period | tojson }},
+    comparison: ''
+  };
+
+  window.PAGE_DEPTS = {{ all_depts | tojson }};
+  window.PAGE_CATS = {{ all_cats | tojson }};
+  window.PAGE_CLASSES = {{ all_classes | tojson }};
+  window.PAGE_LEVEL = 'product';
+  window.PAGE_DIVISION = {{ division_name | tojson }};
+</script>
+
+<nav class="breadcrumb">
+  <a href="/division" class="bc-link">{{ division_name }}</a>
+  {% if dept_id %}
+  <span class="bc-sep">&rsaquo;</span>
+  <a href="/department?id={{ dept_id }}&period={{ period }}" class="bc-link">{{ dept_name or ('Department ' + dept_id) }}</a>
+  {% endif %}
+  <span id="bcDynamic"></span>
+</nav>
+
+<div class="page-header">
+  <div>
+    <div class="page-title">Product Trends</div>
+    <div class="page-sub">{{ division_name }} &middot; UPC-level performance analysis with comprehensive metrics</div>
+  </div>
+  <div class="page-meta" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <select class="btn-outline" id="ptPeriodSel" style="cursor:pointer">
+      <option value="year_to_date"  {% if period=='year_to_date'  %}selected{% endif %}>Year to Date</option>
+      <option value="last_52_weeks" {% if period=='last_52_weeks' %}selected{% endif %}>Last 52 Weeks</option>
+      <option value="last_26_weeks" {% if period=='last_26_weeks' %}selected{% endif %}>Last 26 Weeks</option>
+      <option value="last_12_weeks" {% if period=='last_12_weeks' %}selected{% endif %}>Last 12 Weeks</option>
+    </select>
+    <select class="btn-outline" id="ptCompSel" style="cursor:pointer"></select>
+    <button class="btn-outline" onclick="UpcPT.exportCSV()" style="display:flex;align-items:center;gap:6px">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      &#8595; CSV
+    </button>
+    <button class="btn-outline" id="ptFilterBtn" onclick="UFilter.toggle()"
+      style="display:flex;align-items:center;gap:6px">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+      </svg> Filters
+    </button>
+  </div>
+</div>
+<script>document.addEventListener('DOMContentLoaded',function(){ UFilter.initPageCompSel('ptPeriodSel','ptCompSel'); });</script>
+
+<!-- KPI Cards -->
+<div class="kpi-grid" id="kpiGrid"></div>
+
+<!-- Analysis Period -->
+<div class="section-card" style="padding:16px 20px">
+  <div style="display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap">
+    <!-- Analysis Period -->
+    <div>
+      <div
+        style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">
+        Analysis Period</div>
+      <div style="display:flex;gap:0">
+        {% set periods_list =
+        [('year_to_date','YTD'),('last_52_weeks','L52W'),('last_26_weeks','L26W'),('last_12_weeks','L12W')] %}
+        {% for pk,pv in periods_list %}
+        <a href="/product-trends?period={{ pk }}&dept={{ dept_id }}{% if cat_id %}&cat={{ cat_id }}{% endif %}{% if class_id %}&class={{ class_id }}{% endif %}"
+          class="view-btn {% if pk == period %}active{% endif %}"
+          onclick="event.preventDefault(); UpcPT.switchPeriod('{{ pk }}', this)"
+          style="border-radius:{% if loop.first %}7px 0 0 7px{% elif loop.last %}0 7px 7px 0{% else %}0{% endif %};{% if not loop.last %}border-right:none{% endif %}">{{
+          pv }}</a>
+        {% endfor %}
+      </div>
+    </div>
+
+    <!-- View toggles -->
+    <div>
+      <div
+        style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px">
+        View</div>
+      <div style="display:flex;gap:0">
+        <button class="view-btn active" id="btnTop20" onclick="UpcPT.setView('top20',this)"
+          style="border-radius:7px 0 0 7px;border-right:none">My Top 20 Items</button>
+        <button class="view-btn" id="btnBot20" onclick="UpcPT.setView('bot20',this)"
+          style="border-radius:0;border-right:none">My Bottom 20 Items</button>
+        <button class="view-btn" id="btnInsights" onclick="UpcPT.setView('insights',this)"
+          style="border-radius:0 7px 7px 0">Insights</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Item Role Pills -->
+<div class="section-card" style="padding:14px 20px">
+  <div style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:10px">Item Role</div>
+  <div id="rolePills" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+</div>
+
+<!-- Filters Row -->
+<div class="section-card" style="padding:14px 20px">
+  <div style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap">
+    <!-- Category -->
+    <div style="flex:1;min-width:140px">
+      <div style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px">Category</div>
+      <select data-searchable id="filterCat" class="btn-outline" style="width:100%;cursor:pointer" onchange="UpcPT.applyFilters()">
+        <option value="">All</option>
+        {% for c in all_cats %}
+        <option value="{{ c.id }}" {% if c.id|string == cat_id|string %}selected{% endif %}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <!-- Class -->
+    <div style="flex:1;min-width:120px">
+      <div style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px">Class</div>
+      <select data-searchable id="filterClass" class="btn-outline" style="width:100%;cursor:pointer" onchange="UpcPT.applyFilters()">
+        <option value="">All</option>
+        {% if class_id %}
+        <option value="{{ class_id }}" data-cat-id="{{ cat_id }}" selected>{{ class_name or ('Class ' + class_id) }}</option>
+        {% endif %}
+        {% for cl in all_classes %}
+        {% if not class_id or cl.id|string != class_id|string %}
+        <option value="{{ cl.id }}" data-cat-id="{{ cl.cat_id }}">{{ cl.name }}</option>
+        {% endif %}
+        {% endfor %}
+      </select>
+    </div>
+    <!-- Brand -->
+    <div style="flex:1;min-width:120px">
+      <div style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px">Brand</div>
+      <select data-searchable id="filterBrand" class="btn-outline" style="width:100%;cursor:pointer" onchange="UpcPT.applyFilters()">
+        <option value="">All</option>
+        {% for b in all_brands %}
+        <option value="{{ b }}">{{ b }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <!-- Store -->
+    <div style="flex:1;min-width:100px">
+      <div style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px">Store</div>
+      <select data-searchable id="filterStore" class="btn-outline" style="width:100%;cursor:pointer" onchange="UpcPT.applyFilters()">
+        <option value="">All</option>
+      </select>
+    </div>
+    <div>
+      <button class="btn-outline" onclick="UpcPT.resetFilters()" style="white-space:nowrap">&#10005; Reset</button>
+    </div>
+  </div>
+  <!-- Active filter summary -->
+  <div id="ptFilterBar" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--gray-100);font-size:11px;color:var(--blue-600)"></div>
+</div>
+
+<!-- Product Table -->
+<div class="section-card" id="tableSection">
+  <div class="section-top">
+    <div>
+      <div class="section-title" id="tableSectionTitle">UPC Performance Data</div>
+      <div class="section-sub" id="tableSectionSub">UPC-level performance analysis with comprehensive metrics</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <input id="productSearch" type="text" placeholder="Search items..."
+        style="padding:6px 10px;border-radius:7px;border:1px solid var(--gray-200);font-family:inherit;font-size:12px;width:200px"
+        oninput="UpcPT.search(this.value)">
+      <button class="btn-outline" onclick="UpcPT.exportCSV()">&#8595; Export</button>
+      <button class="btn-outline" onclick="UpcPT.share()">&#8599; Share</button>
+    </div>
+  </div>
+  <div class="tbl-wrap" style="max-height:580px;overflow-y:auto" id="tableWrap">
+    <table class="data-table" id="productTable">
+      <thead id="productHead"></thead>
+      <tbody id="productBody"></tbody>
+      <tfoot id="productFoot"></tfoot>
+    </table>
+  </div>
+</div>
+
+<!-- Insights Panel (hidden by default) -->
+<div id="insightsPanel" style="display:none">
+  <div class="section-card">
+    <div class="section-title" style="margin-bottom:16px">AI-Powered Insights</div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px" id="insightCards">
+      <div class="info-card"
+        onclick="chatbot&&chatbot.ask('What are the top 3 revenue growth drivers in product trends?')">
+        <div class="info-card-title">Revenue Growth Drivers</div>
+        <div style="font-size:12px;color:var(--gray-500);line-height:1.6">Click to ask AI what&rsquo;s driving revenue
+          growth across UPC items.</div>
+        <div style="margin-top:12px;font-size:11px;color:var(--blue-600);font-weight:600;cursor:pointer">Ask AI Analyst
+          &rarr;</div>
+      </div>
+      <div class="info-card" onclick="chatbot&&chatbot.ask('Which items have declining margins and why?')">
+        <div class="info-card-title">Margin Risk Items</div>
+        <div style="font-size:12px;color:var(--gray-500);line-height:1.6">Identify items with declining AGP % and
+          understand root causes.</div>
+        <div style="margin-top:12px;font-size:11px;color:var(--blue-600);font-weight:600;cursor:pointer">Ask AI Analyst
+          &rarr;</div>
+      </div>
+      <div class="info-card"
+        onclick="chatbot&&chatbot.ask('What promotional actions should I take on my bottom 20 items?')">
+        <div class="info-card-title">Bottom Item Actions</div>
+        <div style="font-size:12px;color:var(--gray-500);line-height:1.6">Get trade promo recommendations for
+          underperforming UPCs.</div>
+        <div style="margin-top:12px;font-size:11px;color:var(--blue-600);font-weight:600;cursor:pointer">Ask AI Analyst
+          &rarr;</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Weekly Trends Analysis -->
+<div class="section-card">
+  <div class="section-top">
+    <div>
+      <div class="section-title">Weekly Trends Analysis</div>
+      <div class="section-sub">
+        Week-by-week net sales, units &amp; margins &middot; <span style="color:#2563eb;font-weight:600">&#9646;</span> this fiscal year vs <span style="color:#94a3b8;font-weight:600">&#9646;</span> same weeks last year
+        &middot; <span id="wkScopeLabel" style="color:#2563eb;font-weight:600">All Products</span>
+      </div>
+    </div>
+  </div>
+
+  <div
+    style="display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap;padding:12px 0 16px;border-bottom:1px solid var(--gray-100);margin-bottom:16px">
+    <div style="display:flex;flex-direction:column;gap:4px">
+      <label
+        style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em">CIG
+        / CIC / NCRC / UPC ID (Optional)</label>
+      <input id="wkUpcFilter" type="text" placeholder="Filter by ID..."
+        style="padding:6px 10px;border:1px solid var(--gray-200);border-radius:7px;font-size:12px;font-family:inherit;width:200px"
+        oninput="WkTrends.load()">
+    </div>
+    <div style="display:flex;flex-direction:column;gap:4px">
+      <label
+        style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em">Week
+        Type</label>
+      <div style="display:flex;gap:0">
+        <button class="view-btn active" id="wkTypeCalendar" onclick="WkTrends.setWeekType('calendar',this)"
+          style="border-radius:7px 0 0 7px">Calendar Week</button>
+        <button class="view-btn" id="wkTypePromo" onclick="WkTrends.setWeekType('promo',this)"
+          style="border-radius:0 7px 7px 0;border-left:none">Promo Week</button>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:4px">
+      <label
+        style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em">Select
+        Metric</label>
+      <div class="metric-tabs" id="wkMetricTabs" style="margin-bottom:0;gap:4px;flex-wrap:wrap">
+        <button class="mtab active" onclick="WkTrends.setMetric('sales',this)">Sales</button>
+        <button class="mtab" onclick="WkTrends.setMetric('units',this)">Units Sold</button>
+        <button class="mtab" onclick="WkTrends.setMetric('agp_pct',this)">AGP %</button>
+        <button class="mtab" onclick="WkTrends.setMetric('agp',this)">AGP $</button>
+        <button class="mtab" onclick="WkTrends.setMetric('cogs',this)">COGS</button>
+        <button class="mtab" onclick="WkTrends.setMetric('markdown',this)">Markdown</button>
+        <button class="mtab" onclick="WkTrends.setMetric('aiv',this)">AIV</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="wkChartWrap" style="position:relative;width:100%;min-height:240px">
+    <div id="wkChartLoading" style="padding:60px;text-align:center;color:#94a3b8">
+      <div
+        style="width:20px;height:20px;border:2px solid #e2e8f0;border-top-color:#2563eb;border-radius:50%;animation:spin .7s linear infinite;margin:0 auto 10px">
+      </div>
+      <div style="font-size:13px;font-weight:600;color:#64748b">Loading weekly data&hellip;</div>
+    </div>
+    <svg id="wkChartSvg" width="100%" style="display:none;overflow:visible"></svg>
+    <div id="wkXLabels"
+      style="display:flex;justify-content:space-between;padding:0 20px 0 56px;font-size:9px;color:#94a3b8;margin-top:2px">
+    </div>
+  </div>
+
+  <div style="display:flex;gap:20px;justify-content:center;margin:10px 0 16px;flex-wrap:wrap">
+    <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--gray-600)">
+      <div style="width:22px;height:3px;background:#2563eb;border-radius:2px"></div> Current Year
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--gray-600)">
+      <div style="width:22px;height:3px;background:#cbd5e1;border-radius:2px"></div> Last Year
+    </div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:4px">
+    <div style="background:var(--gray-50);border:1px solid var(--gray-200);border-radius:10px;padding:14px 16px">
+      <div
+        style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">
+        Current Year Avg</div>
+      <div style="font-size:22px;font-weight:800;color:var(--gray-900)" id="wkStatCY">&#8212;</div>
+    </div>
+    <div style="background:var(--gray-50);border:1px solid var(--gray-200);border-radius:10px;padding:14px 16px">
+      <div
+        style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">
+        Last Year Avg</div>
+      <div style="font-size:22px;font-weight:800;color:var(--gray-900)" id="wkStatLY">&#8212;</div>
+    </div>
+    <div style="background:var(--gray-50);border:1px solid var(--gray-200);border-radius:10px;padding:14px 16px">
+      <div
+        style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">
+        YoY Growth</div>
+      <div style="font-size:22px;font-weight:800" id="wkStatYoY">&#8212;</div>
+    </div>
+    <div style="background:var(--gray-50);border:1px solid var(--gray-200);border-radius:10px;padding:14px 16px">
+      <div
+        style="font-size:9.5px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">
+        Best Week</div>
+      <div style="font-size:22px;font-weight:800;color:var(--blue-600)" id="wkStatBest">&#8212;</div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+  var _ptRows = {{ rows| tojson }};
+  var _ptKpiAggRows = {{ kpi_agg_rows| tojson }};
+  var _ptPeriod = "{{ period }}";
+  var _divName = "{{ division_name }}";
+  {% raw %}
+
+  /* ── UPC Performance Table Controller ── */
+  window.UpcPT = (function () {
+    var _all = _ptRows, _filtered = _ptRows.slice();
+    var _view = 'top20', _search = '', _sortCol = 1, _sortAsc = false;
+    var _colFilters = {}, _currentRole = '';
+    var _activePopup = null;
+    var _renderTimer = null;
+    var _lastWeeklyScope = null;
+
+    /* ── Cascading dropdown maps built from dataset ── */
+    var _lastCat = (window.PAGE_FILTER_CONFIG && window.PAGE_FILTER_CONFIG.cat_id) || '';
+    var _loadedCat = _lastCat || '';
+    var _loadingScopeKey = '';
+
+    /* cat_id → [{id, name}] built once from PAGE_CLASSES */
+    var _catClassMap = {};
+    (window.PAGE_CLASSES || []).forEach(function(cl) {
+      var key = cl.cat_id || '';
+      if (!_catClassMap[key]) _catClassMap[key] = [];
+      _catClassMap[key].push(cl);
+    });
+
+    function _refreshSearchable(id) {
+      if (window.SearchableSelect) SearchableSelect.refresh(id);
+    }
+
+    function _refreshClassDropdown(catId) {
+      var sel = document.getElementById('filterClass');
+      if (!sel) return;
+      var classes;
+      if (catId) {
+        classes = _catClassMap[catId] || [];
+      } else {
+        /* No category selected — show all classes, deduplicated by ID */
+        var _seen = {}, _deduped = [];
+        (window.PAGE_CLASSES || []).forEach(function(cl) {
+          if (!_seen[cl.id]) { _seen[cl.id] = true; _deduped.push(cl); }
+        });
+        classes = _deduped;
+      }
+      var prev = sel.value;
+      sel.innerHTML = '<option value="">All</option>' +
+        classes.map(function(c) {
+          return '<option value="' + c.id + '" data-cat-id="' + (c.cat_id || '') + '">' + c.name + '</option>';
+      }).join('');
+      /* Preserve selection if it's still valid for the new category */
+      if (prev && classes.some(function(c) { return String(c.id) === String(prev); })) sel.value = prev;
+      _refreshSearchable('filterClass');
+    }
+
+    function _refreshBrandDropdown(catId, classId) {
+      var sel = document.getElementById('filterBrand');
+      if (!sel) return;
+      var prev = sel.value;
+      var seen = {};
+      var brands = [];
+      _all.forEach(function(r) {
+        if (catId && _normId(r.CATEGORY_ID) !== _normId(catId)) return;
+        if (classId && _normId(r.CLASS_ID) !== _normId(classId)) return;
+        var br = String(r.BRAND || '').trim();
+        if (br && !seen[br]) {
+          seen[br] = true;
+          brands.push(br);
+        }
+      });
+      brands.sort(function(a, b) { return a.localeCompare(b); });
+      sel.innerHTML = '<option value="">All</option>' +
+        brands.map(function(b) { return '<option value="' + _esc(b) + '">' + _esc(b) + '</option>'; }).join('');
+      if (prev && seen[prev]) sel.value = prev;
+      _refreshSearchable('filterBrand');
+    }
+
+    function _selectedClassCatId() {
+      var sel = document.getElementById('filterClass');
+      if (!sel || sel.selectedIndex < 0) return '';
+      return sel.options[sel.selectedIndex].getAttribute('data-cat-id') || '';
+    }
+
+    function _ensureClassMatchesCategory(cat) {
+      var clsEl = document.getElementById('filterClass');
+      if (!clsEl || !cat || !clsEl.value) return;
+      var clsCat = _selectedClassCatId();
+      if (clsCat && _normId(clsCat) !== _normId(cat)) {
+        clsEl.value = '';
+      }
+    }
+
+    /* Debounce helper — defers fn by ms, cancels previous pending call */
+    function _debounce(fn, ms) {
+      return function() { clearTimeout(_renderTimer); _renderTimer = setTimeout(fn, ms); };
+    }
+
+    function _closePopup() {
+      if (_activePopup) { _activePopup.remove(); _activePopup = null; }
+    }
+
+    function _openColFilter(colIdx, anchorEl) {
+      _closePopup();
+      var col = COLS[colIdx], isText = col.type === 'text', cur = _colFilters[colIdx] || {};
+      var pop = document.createElement('div');
+      pop.style.cssText = 'position:fixed;z-index:9999;background:#fff;border:1px solid #e2e8f0;border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,.15);padding:14px 16px;min-width:230px';
+      var title = '<div style="font-size:9.5px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#64748b;margin-bottom:10px">Filter: ' + col.label + '</div>';
+      if (isText) {
+        var vals = [''].concat([...new Set(_all.map(function (r) { return String(r.product || r.ITEM_DESC || '').trim(); }).filter(Boolean))].sort());
+        pop.innerHTML = title + '<input id="ptfpQ" type="text" placeholder="Search…" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #e2e8f0;border-radius:6px;font-size:12px;font-family:inherit;margin-bottom:6px">' +
+          '<div id="ptfpL" style="max-height:150px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:6px;margin-bottom:10px"></div>' +
+          '<input type="hidden" id="ptfpSel" value="' + (cur.val || '') + '">' +
+          '<div style="display:flex;gap:6px">' +
+          '<button onmousedown="UpcPT._applyColFilter(' + colIdx + ',true)" style="flex:1;padding:6px;border:none;border-radius:6px;background:#2563eb;color:#fff;font-size:12px;cursor:pointer;font-family:inherit">Apply</button>' +
+          '<button onmousedown="UpcPT._clearColFilter(' + colIdx + ')" style="flex:1;padding:6px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;font-size:12px;cursor:pointer;font-family:inherit">Clear</button>' +
+          '</div>';
+        document.body.appendChild(pop); _activePopup = pop;
+        function bld(q) {
+          var l = document.getElementById('ptfpL'); if (!l) return;
+          var f = vals.filter(function (v) { return !q || v.toLowerCase().includes(q.toLowerCase()); });
+          l.innerHTML = f.slice(0, 80).map(function (v) {
+            return '<div onclick="document.getElementById(\'ptfpSel\').value=\'' + v + '\';this.parentNode.querySelectorAll(\'div\').forEach(function(n){n.style.background=\'\';});this.style.background=\'#eff6ff\'" style="padding:6px 8px;cursor:pointer;font-size:11.5px;color:#0f172a' + (cur.val === v ? ';background:#eff6ff;font-weight:600' : '') + '">' + (_esc(v) || '(All)') + '</div>';
+          }).join('') || (q ? '<div style="padding:6px 8px;color:#94a3b8;font-size:11px">No results</div>' : '');
+        }
+        bld('');
+        var si = document.getElementById('ptfpQ'); if (si) si.addEventListener('input', function () { bld(si.value); });
+      } else {
+        pop.innerHTML = title +
+          '<select id="ptfpOp" style="width:100%;padding:6px 8px;border:1px solid #e2e8f0;border-radius:6px;font-size:12px;font-family:inherit;margin-bottom:8px">' +
+          ['> Greater than', '≥ Greater or equal', '< Less than', '≤ Less or equal', '= Equal to', '↑ Top 5', '↓ Bottom 5', '↑ Top 10', '↓ Bottom 10', '▲ Positive', '▼ Negative']
+            .map(function (o, i) { var v = ['gt', 'gte', 'lt', 'lte', 'eq', 'top5', 'bot5', 'top10', 'bot10', 'pos', 'neg'][i]; return '<option value="' + v + '"' + (cur.type === v ? ' selected' : '') + '>' + o + '</option>'; }).join('') +
+          '</select>' +
+          '<input id="ptfpVal" type="number" placeholder="value" value="' + (cur.val || '') + '" style="width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #e2e8f0;border-radius:6px;font-size:12px;font-family:inherit;margin-bottom:10px">' +
+          '<div style="display:flex;gap:6px">' +
+          '<button onmousedown="UpcPT._applyColFilter(' + colIdx + ',false)" style="flex:1;padding:6px;border:none;border-radius:6px;background:#2563eb;color:#fff;font-size:12px;cursor:pointer;font-family:inherit">Apply</button>' +
+          '<button onmousedown="UpcPT._clearColFilter(' + colIdx + ')" style="flex:1;padding:6px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;font-size:12px;cursor:pointer;font-family:inherit">Clear</button>' +
+          '</div>';
+        document.body.appendChild(pop); _activePopup = pop;
+        var opEl = document.getElementById('ptfpOp'), valEl = document.getElementById('ptfpVal');
+        function tog() { var nv = ['top5', 'bot5', 'top10', 'bot10', 'pos', 'neg']; if (valEl) valEl.style.display = nv.indexOf(opEl.value) !== -1 ? 'none' : ''; }
+        if (opEl) { opEl.addEventListener('change', tog); tog(); }
+      }
+      var rect = anchorEl.getBoundingClientRect();
+      pop.style.top = (rect.bottom + 4) + 'px';
+      pop.style.left = Math.min(rect.left, window.innerWidth - 250) + 'px';
+      setTimeout(function () {
+        document.addEventListener('click', function _out(e) {
+          if (_activePopup && !_activePopup.contains(e.target) && !anchorEl.contains(e.target)) {
+            _closePopup(); document.removeEventListener('click', _out);
+          }
+        });
+      }, 30);
+    }
+
+    function _applyColFilter(colIdx, isText) {
+      if (isText) {
+        var v = (document.getElementById('ptfpSel') || {}).value || '';
+        if (v) _colFilters[colIdx] = { type: 'contains', val: v }; else delete _colFilters[colIdx];
+      } else {
+        var op = (document.getElementById('ptfpOp') || {}).value || 'gte';
+        var nv = ['top5', 'bot5', 'top10', 'bot10', 'pos', 'neg'];
+        if (nv.indexOf(op) !== -1) { _colFilters[colIdx] = { type: op, val: null }; }
+        else { var num = parseFloat((document.getElementById('ptfpVal') || {}).value); if (!isNaN(num)) _colFilters[colIdx] = { type: op, val: num }; else delete _colFilters[colIdx]; }
+      }
+      _closePopup(); applyFilters();
+    }
+
+    function _clearColFilter(colIdx) { delete _colFilters[colIdx]; _closePopup(); applyFilters(); }
+
+    function _applyColFiltersToRows(rows) {
+      Object.keys(_colFilters).forEach(function (ci) {
+        var cf = _colFilters[parseInt(ci)], col = COLS[parseInt(ci)];
+        if (!cf || !col) return;
+        if (cf.type === 'contains') {
+          rows = rows.filter(function (r) { return String(r.product || r.ITEM_DESC || '').toLowerCase().includes(cf.val.toLowerCase()); });
+        } else {
+          var key = col.key, getV = function (r) { return parseFloat(r[key]) || 0; };
+          var desc = rows.map(getV).slice().sort(function (a, b) { return b - a; });
+          var asc = rows.map(getV).slice().sort(function (a, b) { return a - b; });
+          var top = function (n) { return desc[Math.min(n - 1, desc.length - 1)]; };
+          var bot = function (n) { return asc[Math.min(n - 1, asc.length - 1)]; };
+          var fns = {
+            gt: function (r) { return getV(r) > cf.val; }, gte: function (r) { return getV(r) >= cf.val; },
+            lt: function (r) { return getV(r) < cf.val; }, lte: function (r) { return getV(r) <= cf.val; },
+            eq: function (r) { return getV(r) === cf.val; },
+            pos: function (r) { return getV(r) > 0; }, neg: function (r) { return getV(r) < 0; },
+            top5: function (r) { return getV(r) >= top(5); }, bot5: function (r) { return getV(r) <= bot(5); },
+            top10: function (r) { return getV(r) >= top(10); }, bot10: function (r) { return getV(r) <= bot(10); }
+          };
+          if (fns[cf.type]) rows = rows.filter(fns[cf.type]);
+        }
+      });
+      return rows;
+    }
+
+
+    var COLS = [
+      { key: 'product', label: 'UPC Name', type: 'text', chg: null },
+      { key: 'SALES_P2', label: 'Revenue (CY)', type: 'money', chg: 'SALES_PCT_CHG' },
+      { key: 'UNITS_P2', label: 'Units (CY)', type: 'units', chg: 'UNITS_PCT_CHG' },
+      { key: 'AGP_PCT_P2', label: 'AGP %', type: 'pct', chg: 'AGP_PCT_CHG' },
+      { key: 'AGP_DOLLAR_P2', label: 'AGP $', type: 'money', chg: 'AGP_DOLLAR_PCT_CHG' },
+      { key: 'DEADNET_COST_P2', label: 'Cost', type: 'money', chg: 'DEADNET_COST_PCT_CHG' },
+      { key: 'TOTAL_ALLOWANCES_P2', label: 'Allowances', type: 'money', chg: null },
+      { key: 'AIV_P2', label: 'AIV', type: 'aiv', chg: 'AIV_PCT_CHG' },
+      { key: 'COST_OF_GOODS_AMT_P2', label: 'COGS', type: 'money', chg: null },
+    ];
+
+    function fmt(v, type) {
+      if (v === null || v === undefined || v === '' || isNaN(parseFloat(v))) return '\u2014';
+      v = parseFloat(v);
+      if (type === 'pct') return v.toFixed(2) + '%';
+      if (type === 'aiv') return '$' + v.toFixed(2);
+      if (type === 'units') { var a = Math.abs(v); return a >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : Math.round(v).toString(); }
+      if (type === 'money') { var a = Math.abs(v); return a >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B' : a >= 1e6 ? '$' + (v / 1e6).toFixed(2) + 'M' : a >= 1e3 ? '$' + (v / 1e3).toFixed(1) + 'K' : '$' + v.toFixed(0); }
+      return String(v);
+    }
+    function _cleanName(s) { return String(s || '').replace(/^\d+\s*[\u2013\u2014\-]\s*/, '').trim(); }
+    function _esc(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+    function _normId(v) { var n = parseInt(v, 10); return isNaN(n) ? String(v || '').trim() : String(n); }
+    function _numOrNull(v) {
+      if (v === null || v === undefined || v === '') return null;
+      var n = parseFloat(v);
+      return isNaN(n) ? null : n;
+    }
+    function _selectedText(id) {
+      var el = document.getElementById(id);
+      if (!el || el.selectedIndex < 0) return '';
+      return (el.options[el.selectedIndex] || {}).text || '';
+    }
+    function _hasColFilters() { return Object.keys(_colFilters || {}).length > 0; }
+    function _findKpiAgg(cat, cls) {
+      var dept = (window.PAGE_FILTER_CONFIG || {}).dept_id || '';
+      var best = null;
+      (_ptKpiAggRows || []).forEach(function(r) {
+        if (dept && _normId(r.DEPARTMENT_ID) !== _normId(dept)) return;
+        if (cls) {
+          if (r.__agg_level === 'class' && _normId(r.CATEGORY_ID) === _normId(cat) && _normId(r.CLASS_ID) === _normId(cls)) best = r;
+          return;
+        }
+        if (cat) {
+          if (r.__agg_level === 'category' && _normId(r.CATEGORY_ID) === _normId(cat)) best = r;
+          return;
+        }
+        if (r.__agg_level === 'department') best = r;
+      });
+      return best;
+    }
+    function _renderKpis(cat, cls, brand, store) {
+      var itemScoped = !!(_currentRole || brand || store || _search || _hasColFilters());
+      var rowsForKpi = _filtered;
+      var label = _divName + ' Products';
+      if (!itemScoped) {
+        var agg = _findKpiAgg(cat, cls);
+        if (agg) {
+          rowsForKpi = [agg];
+          label = (_selectedText('filterClass') || _selectedText('filterCat') || agg.product || _divName) + ' Products';
+        }
+      }
+      KPI.renderFromRows('kpiGrid', rowsForKpi, label + ' (' + _filtered.length + ' items)', {
+        countLabel: 'UPC Items',
+        countSub: 'Active · YTD',
+        countVal: _filtered.length
+      });
+    }
+    function _costFallbackRows(r) {
+      var rows = [];
+      function add(label, key, type) {
+        var val = _numOrNull(r[key]);
+        if (val === null) return;
+        rows.push({ Field_Name: label, Value: val, Category_Avg_Delta: null, Subtotal: !!type });
+      }
+      add('Dead Net Cost', 'DEADNET_COST_P2', true);
+      add('Total Allowances', 'TOTAL_ALLOWANCES_P2', true);
+      add('AIV', 'AIV_P2', true);
+      add('Cost of Goods', 'COST_OF_GOODS_AMT_P2', true);
+      add('AGP $', 'AGP_DOLLAR_P2', false);
+      add('AGP %', 'AGP_PCT_P2', false);
+      add('Revenue', 'SALES_P2', false);
+      add('Units', 'UNITS_P2', false);
+      return rows;
+    }
+
+    function _updateBreadcrumb() {
+      var catEl = document.getElementById('filterCat');
+      var clsEl = document.getElementById('filterClass');
+      var cfg = window.PAGE_FILTER_CONFIG || {};
+      var catName = catEl && catEl.selectedIndex > 0 ? catEl.options[catEl.selectedIndex].text : '';
+      var clsName = clsEl && clsEl.selectedIndex > 0 ? clsEl.options[clsEl.selectedIndex].text : '';
+      var catVal = catEl ? catEl.value : '';
+      var dyn = document.getElementById('bcDynamic');
+      if (!dyn) return;
+      var html = '';
+      if (catName) {
+        var catHref = '/product-trends?dept=' + encodeURIComponent(cfg.dept_id || '') +
+          '&cat=' + encodeURIComponent(catVal) +
+          '&period=' + encodeURIComponent(_ptPeriod || cfg.time_period || 'year_to_date');
+        html += ' <span class="bc-sep">&rsaquo;</span> <a href="' + catHref + '" class="bc-link">' + _esc(catName) + '</a>';
+      }
+      if (clsName) html += ' <span class="bc-sep">&rsaquo;</span> <span class="bc-link">' + _esc(clsName) + '</span>';
+      dyn.innerHTML = html;
+    }
+
+    /* Build role-count pills from currently visible (non-role-filtered) rows */
+    function _renderRolePills() {
+      var pills = document.getElementById('rolePills');
+      if (!pills) return;
+
+      /* Count roles from rows matching all filters EXCEPT role */
+      var cat = (document.getElementById('filterCat') || {}).value || '';
+      var cls = (document.getElementById('filterClass') || {}).value || '';
+      var brand = (document.getElementById('filterBrand') || {}).value || '';
+      var store = (document.getElementById('filterStore') || {}).value || '';
+      var base = _all.filter(function(r) {
+        if (cat && _normId(r.CATEGORY_ID) !== _normId(cat)) return false;
+        if (cls && _normId(r.CLASS_ID)    !== _normId(cls)) return false;
+        if (brand && String(r.BRAND || '').trim() !== brand) return false;
+        if (store && String(r.STORE_ID || '').trim() !== store) return false;
+        if (_search && !String(r.product || r.ITEM_DESC || '').toLowerCase().includes(_search)) return false;
+        return true;
+      });
+
+      var counts = {}, total = base.length;
+      base.forEach(function(r) {
+        var rol = String(r.ITEM_ROLE || '').trim();
+        if (rol) counts[rol] = (counts[rol] || 0) + 1;
+      });
+
+      var roles = Object.keys(counts).sort();
+      var PILL_COLORS = {
+        'BACKGROUND':'#64748b','CRITICAL':'#dc2626','FOREGROUND':'#2563eb',
+        'KVI':'#7c3aed','Not available':'#94a3b8','SSKVI':'#ea580c'
+      };
+
+      var html = '<button onclick="UpcPT.setRole(\'\')" style="' + _pillStyle('' === _currentRole, '#0f172a') + '">All (' + total + ')</button>';
+      roles.forEach(function(r) {
+        var color = PILL_COLORS[r] || '#374151';
+        html += '<button onclick="UpcPT.setRole(\'' + r.replace(/\\/g,'\\\\').replace(/'/g,"\\'") + '\')" style="' + _pillStyle(r === _currentRole, color) + '">' + _esc(r) + ' (' + (counts[r] || 0) + ')</button>';
+      });
+      pills.innerHTML = html;
+    }
+
+    function _pillStyle(active, color) {
+      return 'padding:5px 14px;border-radius:20px;border:1.5px solid ' +
+        (active ? color : '#e2e8f0') + ';background:' + (active ? color : '#fff') +
+        ';color:' + (active ? '#fff' : '#374151') +
+        ';font-size:11.5px;font-weight:' + (active ? '700' : '500') +
+        ';cursor:pointer;font-family:inherit;white-space:nowrap;transition:all .15s';
+    }
+
+    function setRole(r) {
+      _currentRole = r;
+      _renderRolePills();
+      applyFilters();
+    }
+
+    function _loadCategoryScope(cat) {
+      cat = _normId(cat || '');
+      var dept = (window.PAGE_FILTER_CONFIG && window.PAGE_FILTER_CONFIG.dept_id) || '';
+      var scopeKey = _ptPeriod + '|' + dept + '|' + cat;
+      if (_loadingScopeKey === scopeKey) return true;
+      _loadingScopeKey = scopeKey;
+
+      var tbody = document.getElementById('productBody');
+      if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="9" style="padding:32px;text-align:center;color:#94a3b8">Loading items...</td></tr>';
+      }
+
+      var cacheKey = 'ptcat1|' + scopeKey;
+      try {
+        var cached = sessionStorage.getItem(cacheKey);
+        if (cached) {
+          var parsed = JSON.parse(cached);
+          _all = parsed.rows || [];
+          if (Array.isArray(parsed.kpi_agg_rows)) _ptKpiAggRows = parsed.kpi_agg_rows;
+          _loadedCat = cat;
+          _loadingScopeKey = '';
+          applyFilters();
+          return true;
+        }
+      } catch(e) {}
+
+      var url = '/api/pt-rows?period=' + encodeURIComponent(_ptPeriod);
+      if (dept) url += '&dept=' + encodeURIComponent(dept);
+      if (cat) url += '&cat=' + encodeURIComponent(cat);
+
+      fetch(url)
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+          _all = d.rows || [];
+          if (Array.isArray(d.kpi_agg_rows)) _ptKpiAggRows = d.kpi_agg_rows;
+          _loadedCat = cat;
+          _loadingScopeKey = '';
+          try { sessionStorage.setItem(cacheKey, JSON.stringify({ rows: _all, kpi_agg_rows: _ptKpiAggRows })); } catch(e) {}
+          applyFilters();
+        })
+        .catch(function() {
+          _loadingScopeKey = '';
+          if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="padding:32px;text-align:center;color:#94a3b8">Failed to load items.</td></tr>';
+        });
+      return true;
+    }
+
+    function applyFilters() {
+      var cat   = (document.getElementById('filterCat')   || {}).value || '';
+
+      /* Cascade: category changed → rebuild class dropdown from dataset mapping */
+      if (cat !== _lastCat) {
+        _lastCat = cat;
+        _refreshClassDropdown(cat);
+        var clsOnCatChange = document.getElementById('filterClass');
+        if (clsOnCatChange) clsOnCatChange.value = '';
+      }
+      _ensureClassMatchesCategory(cat);
+
+      if (_normId(cat) !== _normId(_loadedCat)) {
+        _loadCategoryScope(cat);
+        return;
+      }
+
+      var cls   = (document.getElementById('filterClass') || {}).value || '';
+      _refreshBrandDropdown(cat, cls);
+      var brand = (document.getElementById('filterBrand') || {}).value || '';
+      var store = (document.getElementById('filterStore') || {}).value || '';
+
+      _filtered = _all.filter(function(r) {
+        if (_currentRole && String(r.ITEM_ROLE || '').trim() !== _currentRole) return false;
+        if (cat   && _normId(r.CATEGORY_ID) !== _normId(cat))   return false;
+        if (cls   && _normId(r.CLASS_ID)    !== _normId(cls))   return false;
+        if (brand && String(r.BRAND       || '').trim() !== brand) return false;
+        if (store && String(r.STORE_ID    || '').trim() !== store) return false;
+        if (_search && !String(r.product || r.ITEM_DESC || '').toLowerCase().includes(_search)) return false;
+        return true;
+      });
+
+      /* Active filter bar */
+      var active = [];
+      if (_currentRole) active.push('Role: ' + _currentRole);
+      if (cat)   active.push('Category: ' + (document.getElementById('filterCat').options[document.getElementById('filterCat').selectedIndex] || {}).text);
+      if (cls)   active.push('Class: '    + (document.getElementById('filterClass').options[document.getElementById('filterClass').selectedIndex] || {}).text);
+      if (brand) active.push('Brand: '   + brand);
+      if (_search) active.push('Search: "' + _search + '"');
+      var bar = document.getElementById('ptFilterBar');
+      if (bar) { bar.style.display = active.length ? '' : 'none'; bar.textContent = active.length ? '●  ' + active.join('  ·  ') : ''; }
+
+      _filtered = _applyColFiltersToRows(_filtered);
+      _renderRolePills();
+      _render();
+      _updateBreadcrumb();
+      var weeklyScope = _normId(cat) + '|' + _normId(cls);
+      if (weeklyScope !== _lastWeeklyScope) {
+        _lastWeeklyScope = weeklyScope;
+        if (window.WkTrends && WkTrends.load) WkTrends.load();
+      }
+      _renderKpis(cat, cls, brand, store);
+    }
+
+    function search(val) { _search = val.toLowerCase(); applyFilters(); }
+    function resetFilters() {
+      _lastCat = '';
+      _refreshClassDropdown(''); /* restore full class list before clearing values */
+      ['filterCat', 'filterClass', 'filterBrand', 'filterStore'].forEach(function(id) {
+        var el = document.getElementById(id); if (el) el.value = '';
+      });
+      var si = document.getElementById('productSearch'); if (si) si.value = '';
+      _search = ''; _currentRole = ''; _filtered = _all.slice();
+      var bar = document.getElementById('ptFilterBar'); if (bar) bar.style.display = 'none';
+      _loadCategoryScope('');
+    }
+
+    function setView(v, btn) {
+      _view = v;
+      ['btnTop20', 'btnBot20', 'btnInsights'].forEach(function (id) {
+        var el = document.getElementById(id); if (el) el.classList.remove('active');
+      });
+      if (btn) btn.classList.add('active');
+      var ts = document.getElementById('tableSection'), ip = document.getElementById('insightsPanel');
+      if (v === 'insights') {
+        if (ts) ts.style.display = 'none';
+        if (ip) ip.style.display = '';
+      } else {
+        if (ts) ts.style.display = '';
+        if (ip) ip.style.display = 'none';
+        var title = document.getElementById('tableSectionTitle');
+        var sub = document.getElementById('tableSectionSub');
+        if (title) title.textContent = v === 'top20' ? 'My Top 20 Items' : 'My Bottom 20 Items';
+        if (sub) sub.textContent = (v === 'top20' ? 'Top' : 'Bottom') + ' 20 items by Revenue \xb7 ' + _ptPeriod.replace('_', ' ');
+        _render();
+      }
+    }
+
+    function sortCol(i) {
+      if (_sortCol === i) _sortAsc = !_sortAsc;
+      else { _sortCol = i; _sortAsc = i === 0; }
+      _render();
+    }
+
+    function _render() {
+      window._ptLadderStore = [];
+      var rows = _filtered.slice();
+      /* Sort */
+      var col = COLS[_sortCol] || COLS[1];
+      rows.sort(function (a, b) {
+        if (_sortCol === 0) {
+          var an = String(a.product || a.ITEM_DESC || ''); var bn = String(b.product || b.ITEM_DESC || '');
+          return _sortAsc ? an.localeCompare(bn) : bn.localeCompare(an);
+        }
+        var av = parseFloat(a[col.key]) || 0, bv = parseFloat(b[col.key]) || 0;
+        return _sortAsc ? av - bv : bv - av;
+      });
+
+      /* Apply view limit */
+      if (_view === 'top20') rows = rows.slice(0, 20);
+      if (_view === 'bot20') {
+        rows.sort(function (a, b) { return (parseFloat(a.SALES_P2) || 0) - (parseFloat(b.SALES_P2) || 0); });
+        rows = rows.slice(0, 20);
+      }
+
+      /* Remove aggregate/summary rows (All Classes, All Departments) */
+      rows = rows.filter(function (r) {
+        var p = String(r.product || r.ITEM_DESC || r.CLASS || '').trim().toLowerCase();
+        return p !== 'all classes' && p !== 'all departments' && p !== 'all items';
+      });
+
+      /* Hide rows where every numeric column is zero or null */
+      rows = rows.filter(function(r) {
+        return COLS.slice(1).some(function(c) { var v = parseFloat(r[c.key]); return !isNaN(v) && v !== 0; });
+      });
+
+      /* Compute visible columns \u2014 skip numeric cols that are all-zero for the current row set */
+      var _visCols = [0];
+      COLS.forEach(function(col, ci) {
+        if (ci === 0) return;
+        if (rows.some(function(r) { var v = parseFloat(r[col.key]); return !isNaN(v) && v !== 0; }))
+          _visCols.push(ci);
+      });
+
+      /* Subtitle update */
+      var sub = document.getElementById('tableSectionSub');
+      if (sub) sub.textContent = rows.length + ' items \xb7 ' + _ptPeriod.replace(/_/g, ' ') + ' \xb7 Revenue, Units, AGP vs Prior Year';
+
+      /* Head */
+      var thS = 'padding:9px 12px;font-size:10px;font-weight:700;color:var(--gray-500);text-transform:uppercase;letter-spacing:.04em;border-bottom:1.5px solid var(--gray-200);cursor:pointer;user-select:none;white-space:nowrap;background:#f8fafc';
+      var thead = document.getElementById('productHead');
+      if (thead) thead.innerHTML = '<tr>' + _visCols.map(function (ci) {
+        var col = COLS[ci], i = ci;
+        var arr = _sortCol === i ? (_sortAsc ? '\u2191' : '\u2193') : '\u21c5';
+        var hasF = !!_colFilters[i];
+        var fIcon = '<span id="ptfi' + i + '" onclick="event.stopPropagation();UpcPT._openColFilter(' + i + ',this)" ' +
+          'style="display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:3px;cursor:pointer;margin-left:3px;vertical-align:middle;' +
+          'background:' + (hasF ? '#2563eb' : 'transparent') + ';color:' + (hasF ? '#fff' : '#94a3b8') + ';border:1px solid ' + (hasF ? '#2563eb' : '#e2e8f0') + '" title="Filter">' +
+          '<svg width="8" height="8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg></span>';
+        return '<th style="' + thS + ';text-align:' + (i === 0 ? 'left' : 'right') + ';cursor:pointer" onclick="UpcPT.sortCol(' + i + ')">' + col.label + ' <span style="font-size:9px;color:#94a3b8">' + arr + '</span>' + fIcon + '</th>';
+      }).join('') + '</tr>';
+
+      /* Body with department group headers */
+      var tbody = document.getElementById('productBody');
+      if (!tbody) return;
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="' + _visCols.length + '" style="padding:32px;text-align:center;color:#94a3b8">No items match current filters.</td></tr>';
+      } else {
+        var html = '', lastDept = null, rowIdx = 0;
+        rows.forEach(function (r) {
+          var dept = _cleanName(r.DEPARTMENT || r.Department || '');
+          if (dept && dept !== lastDept) {
+            lastDept = dept;
+            html += '<tr><td colspan="' + _visCols.length + '" style="padding:5px 12px 4px;background:#f1f5f9;font-size:9.5px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.07em;border-bottom:1px solid #e2e8f0">' + _esc(dept) + '</td></tr>';
+          }
+          var bg = rowIdx % 2 === 0 ? '#fff' : '#f8fafc'; rowIdx++;
+          html += '<tr style="background:' + bg + '">' +
+            _visCols.map(function (ci) {
+              var c = COLS[ci];
+              var td = 'padding:9px 12px;border-bottom:1px solid #f1f5f9;text-align:' + (ci === 0 ? 'left' : 'right');
+              if (ci === 0) {
+                var prod = _cleanName(r.product || r.ITEM_DESC || r.CLASS || '\u2014');
+                var br   = String(r.BRAND || '').trim();
+                var rol  = String(r.ITEM_ROLE || '').trim();
+                var ROLE_COLORS = {
+                  'BACKGROUND':'#64748b','CRITICAL':'#dc2626','FOREGROUND':'#2563eb',
+                  'KVI':'#7c3aed','Not available':'#94a3b8','SSKVI':'#ea580c'
+                };
+                var rolColor = ROLE_COLORS[rol] || '#475569';
+                var rolBadge = rol ? '<span style="display:inline-block;margin-top:3px;padding:1px 7px;border-radius:10px;font-size:9.5px;font-weight:600;background:' + rolColor + '1a;color:' + rolColor + ';border:1px solid ' + rolColor + '33">' + _esc(rol) + '</span>' : '';
+                var hasLadder = r.drivers_data && r.drivers_data !== 'null' && r.drivers_data !== '';
+                var _li = window._ptLadderStore.length;
+                window._ptLadderStore.push({
+                  data: hasLadder ? r.drivers_data : _costFallbackRows(r),
+                  name: prod,
+                  upc: String(r.UPC_NBR || r.CORPORATE_ITEM_CD || '')
+                });
+                var ladderBtn = '<button onclick="event.stopPropagation();var _s=window._ptLadderStore[' + _li + '];CostLadder.open(_s.data,_s.name,_s.upc)" title="Cost Breakup" style="flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;padding:3px;border:1px solid #dbeafe;border-radius:5px;background:#eff6ff;cursor:pointer;color:#2563eb;vertical-align:middle">' +
+                  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="9" y2="18"/><polyline points="16 15 19 18 22 15"/><line x1="19" y1="10" x2="19" y2="18"/></svg>' +
+                  '</button>';
+                return '<td style="' + td + ';min-width:240px;max-width:430px">' +
+                  '<div style="display:flex;align-items:center;gap:6px;min-width:0">' +
+                    '<span title="' + _esc(prod) + '" style="flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:#0f172a;font-size:12px">' + _esc(prod) + '</span>' +
+                    ladderBtn +
+                  '</div>' +
+                  (br ? '<div style="font-size:10px;color:#94a3b8;margin-top:1px">' + _esc(br) + '</div>' : '') +
+                  (rolBadge ? '<div>' + rolBadge + '</div>' : '') +
+                  '</td>';
+              }
+              var v = r[c.key];
+              var chgV = c.chg ? parseFloat(r[c.chg]) : null;
+              var dEl = '';
+              if (chgV !== null && !isNaN(chgV)) {
+                var pos = chgV >= 0; var cc = pos ? '#16a34a' : '#dc2626';
+                dEl = '<div style="font-size:9.5px;font-weight:600;color:' + cc + ';">' + (pos ? '\u25b2 +' : '\u25bc ') + Math.abs(chgV).toFixed(1) + '%</div>';
+              }
+              return '<td style="' + td + '"><div style="font-weight:600;color:#0f172a;font-size:12px">' + fmt(v, c.type) + '</div>' + dEl + '</td>';
+            }).join('') + '</tr>';
+        });
+        tbody.innerHTML = html;
+      }
+
+      /* Footer \u2014 always totals ALL filtered rows so it matches the KPI tiles */
+      var tfoot = document.getElementById('productFoot');
+      if (tfoot) {
+        var allFiltered = _filtered;
+        var footLabel = _view === 'top20' || _view === 'bot20'
+          ? 'TOTAL / AVG (' + allFiltered.length + ' items \u00b7 showing top ' + rows.length + ')'
+          : 'TOTAL / AVG (' + allFiltered.length + ' items)';
+        tfoot.innerHTML = '<tr style="background:#f8fafc;border-top:1.5px solid #e2e8f0">' +
+          '<td style="padding:9px 12px;font-size:10px;font-weight:700;color:#64748b">' + footLabel + '</td>' +
+          _visCols.slice(1).map(function (ci) {
+            var c = COLS[ci];
+            var vals = allFiltered.map(function (r) { return parseFloat(r[c.key]); }).filter(function (v) { return !isNaN(v) && v !== 0; });
+            if (!vals.length) return '<td style="padding:9px 12px;text-align:right">\u2014</td>';
+            var isAvg = c.type === 'pct' || c.type === 'aiv';
+            var agg = isAvg ? vals.reduce(function (a, b) { return a + b; }, 0) / vals.length : vals.reduce(function (a, b) { return a + b; }, 0);
+            return '<td style="padding:9px 12px;text-align:right;font-size:11px;font-weight:700;color:#0f172a">' + fmt(agg, c.type) + '</td>';
+          }).join('') + '</tr>';
+      }
+    }
+
+    function exportCSV() {
+      var rows = _filtered.slice(0, _view === 'bot20' ? 20 : (_view === 'top20' ? 20 : _filtered.length));
+      var h = COLS.map(function (c) { return '"' + c.label + '"'; }).join(',');
+      var csv = h + '\n' + rows.map(function (r) {
+        return COLS.map(function (c) {
+          var v = c.key === 'product' ? _cleanName(r.product || r.ITEM_DESC || '') : (r[c.key] !== undefined ? r[c.key] : '');
+          return '"' + String(v || '').replace(/"/g, '""') + '"';
+        }).join(',');
+      }).join('\n');
+      var a = document.createElement('a'); a.href = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
+      a.download = 'product_trends_' + _ptPeriod + '.csv'; a.click();
+    }
+
+    function share() {
+      var url = window.location.href;
+      function _showToast(msg) {
+        var t = document.getElementById('ptShareToast');
+        if (!t) {
+          t = document.createElement('div');
+          t.id = 'ptShareToast';
+          t.style.cssText = 'position:fixed;bottom:28px;left:50%;transform:translateX(-50%) translateY(12px);background:#0f172a;color:#fff;padding:10px 20px;border-radius:8px;font-size:13px;font-weight:500;font-family:inherit;opacity:0;transition:opacity .2s,transform .2s;z-index:9999;pointer-events:none;white-space:nowrap';
+          document.body.appendChild(t);
+        }
+        t.textContent = msg;
+        t.style.opacity = '1'; t.style.transform = 'translateX(-50%) translateY(0)';
+        clearTimeout(t._hide);
+        t._hide = setTimeout(function() { t.style.opacity='0'; t.style.transform='translateX(-50%) translateY(12px)'; }, 2200);
+      }
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(url).then(function() { _showToast('Link copied to clipboard'); }).catch(function() { _fallback(url); });
+      } else {
+        _fallback(url);
+      }
+      function _fallback(u) {
+        var ta = document.createElement('textarea');
+        ta.value = u; ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); _showToast('Link copied to clipboard'); }
+        catch(e) { _showToast('Copy this URL: ' + u); }
+        document.body.removeChild(ta);
+      }
+    }
+
+    function _updateForPeriod(newRows, period, aggRows) {
+      _all = newRows; _filtered = newRows.slice();
+      if (Array.isArray(aggRows)) _ptKpiAggRows = aggRows;
+      _search = ''; _currentRole = ''; _ptPeriod = period;
+      _loadedCat = (document.getElementById('filterCat') || {}).value || window.PAGE_FILTER_CONFIG.cat_id || '';
+      var bar = document.getElementById('ptFilterBar'); if (bar) bar.style.display = 'none';
+      _renderRolePills();
+      applyFilters();
+      WkTrends.load();
+    }
+
+    function switchPeriod(period, btn) {
+      if (period === _ptPeriod) return;
+      document.querySelectorAll('.view-btn[onclick*="switchPeriod"]').forEach(function(b) { b.classList.remove('active'); });
+      if (btn) btn.classList.add('active');
+      var selCat = (document.getElementById('filterCat') || {}).value || window.PAGE_FILTER_CONFIG.cat_id || '';
+      var selCls = (document.getElementById('filterClass') || {}).value || window.PAGE_FILTER_CONFIG.class_id || '';
+      var nextUrl = '/product-trends?period=' + encodeURIComponent(period);
+      if (window.PAGE_FILTER_CONFIG.dept_id) nextUrl += '&dept=' + encodeURIComponent(window.PAGE_FILTER_CONFIG.dept_id);
+      if (selCat) nextUrl += '&cat=' + encodeURIComponent(selCat);
+      if (selCls) nextUrl += '&class=' + encodeURIComponent(selCls);
+      history.pushState(null, '', nextUrl);
+
+      var cacheKey = 'pt3|' + period + '|' + (window.PAGE_FILTER_CONFIG.dept_id||'') + '|' + selCat + '|' + selCls;
+      try {
+        var cached = sessionStorage.getItem(cacheKey);
+        if (cached) {
+          var parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) _updateForPeriod(parsed, period);
+          else _updateForPeriod(parsed.rows || [], parsed.period || period, parsed.kpi_agg_rows || []);
+          return;
+        }
+      } catch(e) {}
+
+      var tbody = document.getElementById('productBody');
+      if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="padding:40px;text-align:center;color:#94a3b8"><div style="width:18px;height:18px;border:2px solid #e2e8f0;border-top-color:#2563eb;border-radius:50%;animation:spin .7s linear infinite;margin:0 auto 8px"></div>Loading ' + period.replace(/_/g,' ') + '&hellip;</td></tr>';
+
+      var url = '/api/pt-rows?period=' + encodeURIComponent(period);
+      if (window.PAGE_FILTER_CONFIG.dept_id) url += '&dept=' + encodeURIComponent(window.PAGE_FILTER_CONFIG.dept_id);
+      if (selCat) url += '&cat=' + encodeURIComponent(selCat);
+      if (selCls) url += '&class=' + encodeURIComponent(selCls);
+
+      fetch(url)
+        .then(function(r) { return r.json(); })
+        .then(function(d) {
+          if (d.rows && d.rows.length) {
+            try { sessionStorage.setItem(cacheKey, JSON.stringify({ rows: d.rows || [], kpi_agg_rows: d.kpi_agg_rows || [], period: d.period || period })); } catch(e) {}
+          }
+          _updateForPeriod(d.rows || [], d.period || period, d.kpi_agg_rows || []);
+        })
+        .catch(function() {
+          if (tbody) tbody.innerHTML = '<tr><td colspan="9" style="padding:32px;text-align:center;color:#94a3b8">Failed to load data.</td></tr>';
+        });
+    }
+
+    /* Init */
+    (function () {
+      var preClass = (window.PAGE_FILTER_CONFIG && window.PAGE_FILTER_CONFIG.class_id) || '';
+      _refreshClassDropdown(_lastCat);
+      if (preClass) {
+        var classSel = document.getElementById('filterClass');
+        if (classSel && Array.prototype.some.call(classSel.options, function(opt) { return String(opt.value) === String(preClass); })) {
+          classSel.value = preClass;
+        }
+        _ensureClassMatchesCategory(_lastCat);
+      }
+      var catSel = document.getElementById('filterCat');
+      if (!preClass && catSel && catSel.value === '' && catSel.options.length > 1) {
+        catSel.selectedIndex = 1;
+        _lastCat = catSel.value;
+        _refreshClassDropdown(_lastCat);
+      }
+      _refreshBrandDropdown(_lastCat, (document.getElementById('filterClass') || {}).value || '');
+      _renderRolePills();
+      applyFilters();
+    })();
+
+    return {
+      applyFilters: applyFilters, search: search, resetFilters: resetFilters,
+      setRole: setRole, setView: setView, sortCol: sortCol,
+      exportCSV: exportCSV, share: share, switchPeriod: switchPeriod,
+      _openColFilter: _openColFilter, _applyColFilter: _applyColFilter, _clearColFilter: _clearColFilter
+    };
+  })();
+
+  /* ── Weekly Trends Chart ── */
+  window.WkTrends = (function () {
+    var _metric = 'sales', _weekType = 'calendar', _data = null;
+
+    var META = {
+      sales:    { unit: 'money', label: 'Sales' },
+      units:    { unit: 'units', label: 'Units Sold' },
+      agp_pct:  { unit: 'pct',   label: 'AGP %' },
+      agp:      { unit: 'money', label: 'AGP $' },
+      cogs:     { unit: 'money', label: 'COGS' },
+      markdown: { unit: 'money', label: 'Markdown' },
+      aiv:      { unit: 'aiv',   label: 'AIV' }
+    };
+
+    function fmt(v, unit) {
+      if (v === null || v === undefined || isNaN(parseFloat(v))) return '\u2014';
+      v = parseFloat(v);
+      if (unit === 'pct') return v.toFixed(2) + '%';
+      if (unit === 'aiv') return '$' + v.toFixed(2);
+      if (unit === 'num') return v.toFixed(1);
+      if (unit === 'units') { var a = Math.abs(v); return a >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : Math.round(v).toString(); }
+      if (unit === 'money') { var a = Math.abs(v); return a >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B' : a >= 1e6 ? '$' + (v / 1e6).toFixed(2) + 'M' : a >= 1e3 ? '$' + (v / 1e3).toFixed(1) + 'K' : '$' + v.toFixed(0); }
+      return String(v);
+    }
+
+    function _buildData(raw) {
+      if (!raw) return { weeks: [], cy: [], ly: [] };
+      var cyKey = _metric + '_cy', lyKey = _metric + '_ly';
+      var cy = raw[cyKey] || ((_metric === 'sales') ? (raw.cy || []) : []);
+      var ly = raw[lyKey] || ((_metric === 'sales') ? (raw.ly || []) : []);
+      return { weeks: raw.weeks || [], cy: cy, ly: ly };
+    }
+
+    function setMetric(m, btn) {
+      _metric = m;
+      document.querySelectorAll('#wkMetricTabs .mtab').forEach(function (b) { b.classList.remove('active'); });
+      if (btn) btn.classList.add('active');
+      if (_data) _drawChart(_buildData(_data));
+    }
+
+    function setWeekType(t, btn) {
+      _weekType = t;
+      document.querySelectorAll('#wkTypeCalendar,#wkTypePromo').forEach(function (b) { b.classList.remove('active'); });
+      if (btn) btn.classList.add('active');
+      if (_data) _drawChart(_buildData(_data));
+    }
+
+    function _drawChart(d) {
+      var loading = document.getElementById('wkChartLoading');
+      var svgEl = document.getElementById('wkChartSvg');
+      var xlabels = document.getElementById('wkXLabels');
+      if (loading) loading.style.display = 'none';
+      if (!svgEl) return;
+      svgEl.style.display = 'block';
+
+      var weeks = d.weeks || [], cy = d.cy || [], ly = d.ly || [];
+      if (!weeks.length) { svgEl.innerHTML = '<text x="50%" y="120" text-anchor="middle" fill="#94a3b8" font-size="13">No weekly data available for the selected filters</text>'; return; }
+
+      var meta = META[_metric] || { unit: 'money' };
+      var W = svgEl.parentElement ? svgEl.parentElement.offsetWidth : 900;
+      var H = 240, pL = 62, pR = 20, pT = 20, pB = 8, cW = W - pL - pR, cH = H - pT - pB;
+      svgEl.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+      svgEl.style.height = H + 'px';
+
+      var allVals = [].concat(cy, ly).filter(function (v) { return v !== null && v !== 0 && isFinite(parseFloat(v)); });
+      if (!allVals.length) { svgEl.innerHTML = '<text x="50%" y="120" text-anchor="middle" fill="#94a3b8" font-size="12">No data</text>'; return; }
+
+      var _pv = allVals.filter(function (v) { return isFinite(v); });
+      if (!_pv.length) { svgEl.innerHTML = '<text x="50%" y="120" text-anchor="middle" fill="#94a3b8" font-size="12">No chart data.</text>'; return; }
+      var maxV = Math.max.apply(null, _pv), minV = Math.min.apply(null, _pv) * 0.85 || 0, range = maxV - minV || 1;
+      function xp(i) { return pL + (i / (weeks.length - 1 || 1)) * cW; }
+      function yp(v) { return pT + (1 - (v - minV) / range) * cH; }
+
+      var svg = '';
+      for (var yi = 0; yi <= 5; yi++) {
+        var yv = minV + range * yi / 5, ypv = H - pB - (yi / 5) * cH;
+        svg += '<line x1="' + pL + '" y1="' + ypv + '" x2="' + (pL + cW) + '" y2="' + ypv + '" stroke="#f1f5f9" stroke-width="1"/>';
+        svg += '<text x="' + (pL - 5) + '" y="' + (ypv + 4) + '" text-anchor="end" font-size="9" fill="#94a3b8" font-family="DM Sans,sans-serif">' + fmt(yv, meta.unit) + '</text>';
+      }
+      svg += '<line x1="' + pL + '" y1="' + (pT + cH) + '" x2="' + (pL + cW) + '" y2="' + (pT + cH) + '" stroke="#e2e8f0" stroke-width="1.5"/>';
+
+      /* LY */
+      var lyPath = '';
+      ly.forEach(function (v, i) { if (v !== null && v !== 0 && isFinite(v)) lyPath += (lyPath ? 'L' : 'M') + xp(i) + ' ' + yp(v); });
+      if (lyPath) svg += '<path data-line="ly" d="' + lyPath + '" fill="none" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round"/>';
+
+      /* CY gradient + line */
+      var cyPath = '', cyPts = [];
+      cy.forEach(function (v, i) { if (v !== null && v !== 0 && isFinite(v)) { cyPts.push({ x: xp(i), y: yp(v), i: i, v: v }); cyPath += (cyPath ? 'L' : 'M') + xp(i) + ' ' + yp(v); } });
+      if (cyPath && cyPts.length >= 1) {
+        var gid = 'wkgrad' + Math.round(Math.random() * 9999);
+        svg += '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1">' +
+          '<stop offset="0%" stop-color="#2563eb" stop-opacity="0.13"/>' +
+          '<stop offset="100%" stop-color="#2563eb" stop-opacity="0"/>' +
+          '</linearGradient></defs>';
+        var fp = cyPath + 'L' + cyPts[cyPts.length - 1].x + ' ' + (pT + cH) + 'L' + cyPts[0].x + ' ' + (pT + cH) + 'Z';
+        svg += '<path d="' + fp + '" fill="url(#' + gid + ')"/>';
+        svg += '<path data-line="cy" d="' + cyPath + '" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round"/>';
+      }
+
+      /* Best week */
+      var bestI = -1, bestV = -Infinity;
+      cy.forEach(function (v, i) { if (v !== null && v > bestV) { bestV = v; bestI = i; } });
+      if (bestI >= 0) {
+        var bx = xp(bestI), by = yp(bestV);
+        svg += '<circle data-dot cx="' + bx + '" cy="' + by + '" r="5" fill="#2563eb" stroke="#fff" stroke-width="2"/>';
+        svg += '<text x="' + bx + '" y="' + (by - 10) + '" text-anchor="middle" font-size="9" fill="#2563eb" font-weight="700" font-family="DM Sans,sans-serif">' + fmt(bestV, meta.unit) + '</text>';
+      }
+      svgEl.innerHTML = svg;
+
+      /* Draw-from-left animation — getTotalLength inside setTimeout so layout is settled */
+      (function animLine(sv) {
+        function animPath(el, dur, startDelay) {
+          if (!el) return;
+          el.setAttribute('stroke-dasharray', '999999');
+          el.setAttribute('stroke-dashoffset', '999999');
+          setTimeout(function() {
+            var len = el.getTotalLength ? el.getTotalLength() : 0;
+            if (!len) { el.removeAttribute('stroke-dasharray'); el.removeAttribute('stroke-dashoffset'); return; }
+            el.setAttribute('stroke-dasharray', len + ' ' + len);
+            el.setAttribute('stroke-dashoffset', len);
+            var t0 = performance.now();
+            (function step(ts) {
+              var t = Math.min((ts-t0)/dur, 1), e = 1-Math.pow(1-t, 3);
+              el.setAttribute('stroke-dashoffset', String(len*(1-e)));
+              if (t<1) requestAnimationFrame(step);
+            })(performance.now());
+          }, startDelay);
+        }
+        animPath(sv.querySelector('[data-line="ly"]'), 1050, 60);
+        animPath(sv.querySelector('[data-line="cy"]'), 1150, 20);
+        sv.querySelectorAll('circle[data-dot]').forEach(function(dot, i) {
+          var r0 = parseFloat(dot.getAttribute('r')) || 5; dot.setAttribute('r','0');
+          setTimeout(function() {
+            var t0 = performance.now(), dur = 250;
+            (function tick(ts) {
+              var t=Math.min((ts-t0)/dur,1), e=1-Math.pow(1-t,3);
+              dot.setAttribute('r', String(r0*e));
+              if(t<1) requestAnimationFrame(tick);
+            })(performance.now());
+          }, 960 + i*60);
+        });
+      })(svgEl);
+
+      /* X labels */
+      if (xlabels) {
+        var step = Math.ceil(weeks.length / 13);
+        xlabels.innerHTML = weeks.map(function (w, i) {
+          if (i % step !== 0 && i !== weeks.length - 1) return '<span style="flex:1"></span>';
+          var lbl = _weekType === 'promo' ? 'P' + Math.ceil(w / 4) : 'W' + (w < 10 ? '0' + w : w);
+          return '<span style="flex:1;text-align:center">' + lbl + '</span>';
+        }).join('');
+      }
+
+      /* Stats */
+      var cyF = cy.filter(function (v) { return v !== null && v !== 0 && isFinite(v); });
+      var lyF = ly.filter(function (v) { return v !== null && v !== 0 && isFinite(v); });
+      var cyAvg = cyF.length ? cyF.reduce(function (a, b) { return a + b; }) / cyF.length : null;
+      var lyAvg = lyF.length ? lyF.reduce(function (a, b) { return a + b; }) / lyF.length : null;
+      var yoy = (cyAvg && lyAvg && lyAvg !== 0) ? ((cyAvg - lyAvg) / Math.abs(lyAvg) * 100) : null;
+      var bw = bestI >= 0 ? 'W' + (weeks[bestI] < 10 ? '0' + weeks[bestI] : weeks[bestI]) : null;
+      var set = function (id, v) { var e = document.getElementById(id); if (e) e.textContent = v; };
+      set('wkStatCY', cyAvg !== null ? fmt(cyAvg, meta.unit) : '—');
+      set('wkStatLY', lyAvg !== null ? fmt(lyAvg, meta.unit) : '—');
+      var ye = document.getElementById('wkStatYoY');
+      if (ye) { ye.textContent = yoy !== null ? (yoy >= 0 ? '+' : '') + yoy.toFixed(1) + '%' : '—'; ye.style.color = yoy === null ? 'inherit' : yoy >= 0 ? 'var(--green)' : 'var(--red)'; }
+      set('wkStatBest', bw || '—');
+    }
+
+    function _updateMetricTabs(d) {
+      var tabs = document.querySelectorAll('#wkMetricTabs .mtab');
+      var firstAvailable = null;
+      tabs.forEach(function(btn) {
+        var m = (btn.getAttribute('onclick') || '').match(/setMetric\('([^']+)'/);
+        if (!m) return;
+        var mk = m[1];
+        var arr = d[mk + '_cy'] || (mk === 'sales' ? (d.cy || []) : []);
+        var hasData = arr.some(function(v) { return v && parseFloat(v) !== 0; });
+        btn.style.display = hasData ? '' : 'none';
+        if (hasData && !firstAvailable) firstAvailable = { btn: btn, key: mk };
+      });
+      var activeArr = d[_metric + '_cy'] || ((_metric === 'sales') ? (d.cy || []) : []);
+      var activeHasData = activeArr.some(function(v) { return v && parseFloat(v) !== 0; });
+      if (!activeHasData && firstAvailable) {
+        _metric = firstAvailable.key;
+        tabs.forEach(function(b) { b.classList.remove('active'); });
+        firstAvailable.btn.classList.add('active');
+      }
+    }
+
+    function _updateScopeLabel() {
+      var lbl = document.getElementById('wkScopeLabel');
+      if (!lbl) return;
+      var cfg = window.PAGE_FILTER_CONFIG || {};
+      var parts = [];
+      if (cfg.dept_name)  parts.push(cfg.dept_name);
+      var catEl = document.getElementById('filterCat');
+      var clsEl = document.getElementById('filterClass');
+      var catName = catEl && catEl.selectedIndex > 0 ? catEl.options[catEl.selectedIndex].text : cfg.cat_name;
+      var clsName = clsEl && clsEl.selectedIndex > 0 ? clsEl.options[clsEl.selectedIndex].text : cfg.class_name;
+      if (catName) parts.push(catName);
+      if (clsName) parts.push(clsName);
+      lbl.textContent = parts.length ? parts.join(' › ') : 'All Products';
+    }
+
+    function load() {
+      var loading = document.getElementById('wkChartLoading');
+      _updateScopeLabel();
+      var svgEl = document.getElementById('wkChartSvg');
+      if (loading) { loading.style.display = ''; loading.innerHTML = '<div style="width:20px;height:20px;border:2px solid #e2e8f0;border-top-color:#2563eb;border-radius:50%;animation:spin .7s linear infinite;margin:0 auto 10px"></div><div style="font-size:13px;font-weight:600;color:#64748b">Loading weekly data\u2026</div>'; }
+      if (svgEl) svgEl.style.display = 'none';
+
+      var _wkUrl = '/api/upc-weekly?period=' + encodeURIComponent(_ptPeriod || 'year_to_date');
+      if (window.PAGE_FILTER_CONFIG && window.PAGE_FILTER_CONFIG.dept_id) _wkUrl += '&dept=' + encodeURIComponent(window.PAGE_FILTER_CONFIG.dept_id);
+      var cat = (document.getElementById('filterCat') || {}).value || (window.PAGE_FILTER_CONFIG && window.PAGE_FILTER_CONFIG.cat_id) || '';
+      var cls = (document.getElementById('filterClass') || {}).value || (window.PAGE_FILTER_CONFIG && window.PAGE_FILTER_CONFIG.class_id) || '';
+      if (cat) _wkUrl += '&cat=' + encodeURIComponent(cat);
+      if (cls) _wkUrl += '&class=' + encodeURIComponent(cls);
+      fetch(_wkUrl)
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          var hasData = d.weeks && d.weeks.length > 0;
+          if (!hasData || d.error) {
+            /* upc_weekly_clean unavailable — fall back to trends_data via /api/weekly-trends */
+            return fetch('/api/weekly-trends')
+              .then(function (r2) { return r2.json(); })
+              .then(function (d2) {
+                if (!d2.series || !d2.series.length) {
+                  if (loading) loading.innerHTML = '<div style="padding:20px;text-align:center;font-size:13px;color:#94a3b8">No weekly data available.</div>';
+                  return;
+                }
+                var weeks = [], cy = [], ly = [];
+                d2.series.forEach(function (s) {
+                  weeks.push(s.week);
+                  cy.push(s.NET_AMT || s.SALES_P2 || 0);
+                  ly.push(s.SALES_P1 || 0);
+                });
+                _data = { weeks: weeks, cy: cy, ly: ly };
+                _drawChart(_buildData(_data));
+              });
+          }
+          _data = d;
+          _updateMetricTabs(d);
+          _drawChart(_buildData(_data));
+        })
+        .catch(function () {
+          if (loading) loading.innerHTML = '<div style="padding:20px;text-align:center;color:#94a3b8">Weekly trends unavailable.</div>';
+        });
+    }
+
+    load();
+    return { setMetric: setMetric, setWeekType: setWeekType, load: load, updateScope: _updateScopeLabel };
+  })();
+
+  {% endraw %}
+  if (window.PageLoader) PageLoader.done();
+</script>
+
+<!-- ── Cost Breakup Modal ───────────────────────────────────────────── -->
+<script>
+window.CostLadder = (function () {
+  var _overlay = null;
+
+  /* ── Formatters ────────────────────────────────────────────────── */
+  function _fmtAbs(v) {
+    var n = parseFloat(v); if (isNaN(n)) return '—';
+    var a = Math.abs(n);
+    if (a >= 1e6) return '$' + (n/1e6).toFixed(2) + 'M';
+    if (a >= 1e3) return '$' + (n/1e3).toFixed(1) + 'K';
+    return '$' + n.toFixed(2);
+  }
+  function _fmtSgn(v) {
+    var n = parseFloat(v); if (isNaN(n)) return '—';
+    var sign = n >= 0 ? '+' : '-', a = Math.abs(n);
+    if (a >= 1e6) return sign + '$' + (a/1e6).toFixed(2) + 'M';
+    if (a >= 1e3) return sign + '$' + (a/1e3).toFixed(1) + 'K';
+    return sign + '$' + a.toFixed(2);
+  }
+  function _fmtPct(v) {
+    var n = parseFloat(v); if (isNaN(n)) return '—';
+    return (n >= 0 ? '+' : '') + n.toFixed(1) + '%';
+  }
+  function _color(v) {
+    var n = parseFloat(v);
+    return isNaN(n)||n===0 ? '#94a3b8' : n > 0 ? '#16a34a' : '#dc2626';
+  }
+  function _toKey(k) { return String(k).toUpperCase().replace(/ /g, '_'); }
+  function _titleCase(s) {
+    return s.replace(/_/g,' ').toLowerCase().replace(/\b\w/g, function(c){ return c.toUpperCase(); });
+  }
+
+  /* ── P1/P2 parser ──────────────────────────────────────────────── */
+  function _parseP1P2(data) {
+    var keys = Object.keys(data);
+    if (!keys.some(function(k){ var u=_toKey(k); return /^P[12]_/.test(u)||/_P2_MINUS_P1/.test(u); })) return null;
+    var groups={}, order=[];
+    keys.forEach(function(k) {
+      var uk=_toKey(k), role, base;
+      if      (/^P1_/.test(uk))               { role='p1';    base=uk.replace(/^P1_/,''); }
+      else if (/^P2_.+_VS_CAT_PCT$/.test(uk)) { role='vcat';  base=uk.replace(/^P2_/,'').replace(/_VS_CAT_PCT$/,''); }
+      else if (/^P2_/.test(uk))               { role='p2';    base=uk.replace(/^P2_/,''); }
+      else if (/_P2_MINUS_P1_PCT$/.test(uk))  { role='pct';   base=uk.replace(/_P2_MINUS_P1_PCT$/,''); }
+      else if (/_P2_MINUS_P1$/.test(uk))      { role='delta'; base=uk.replace(/_P2_MINUS_P1$/,''); }
+      else                                    { return; }
+      if (!groups[base]) { groups[base]={}; order.push(base); }
+      if (groups[base][role]===undefined) groups[base][role]=data[k];
+    });
+    /* Merge bare <BASE> groups (delta/pct/vcat only) into <BASE>_PER_UNIT groups (p1/p2).
+       Data schema stores raw values in P1_/P2_ keys and changes in <BASE>_P2_MINUS_P1 keys,
+       producing two separate groups for the same metric — this collapses them into one. */
+    Object.keys(groups).forEach(function(base) {
+      var puBase = base + '_PER_UNIT';
+      if (!groups[puBase]) return;
+      var g=groups[base], pg=groups[puBase];
+      ['p1','p2','delta','pct','vcat'].forEach(function(r){
+        if (pg[r]===undefined && g[r]!==undefined) pg[r]=g[r];
+      });
+      g._remove = true;
+    });
+    var seen={};
+    return order
+      .filter(function(b){ return seen[b]?false:(seen[b]=true); })
+      .filter(function(b){ return !/_TOTAL$/.test(b) && !groups[b]._remove; })
+      .map(function(b){ return {base:b, g:groups[b]}; });
+  }
+
+  /* ── Section / dot-color config ────────────────────────────────── */
+  /* Sections follow the standard retail cost ladder waterfall order:
+     Vendor List → Buying Allowances → Freight & Other → Net Cost
+     → Retail Allowances → Dead Net Cost → AIV / Gross */
+  var _SECS = [
+    {id:'vendor',  label:'',                           re:/VENDOR_LIST/,
+     ord:['VENDOR_LIST_COST_PER_UNIT']},
+    {id:'buying',  label:'ALLOWANCES (BUYING)',         re:/OFF_INVOICE|BILLBACK|PRICE_BREAK|TOTAL_BUYING/,
+     ord:['OFF_INVOICE_ALLOWANCE_PER_UNIT','OFF_INVOICE_ALLOWANCES_PER_UNIT','BILLBACK_ALLOWANCES_PER_UNIT','PRICE_BREAK_PER_UNIT','PRICE_BREAK_ALLOWANCES_PER_UNIT','TOTAL_BUYING_ALLOWANCES_PER_UNIT']},
+    {id:'freight', label:'FREIGHT & OTHER ALLOWANCES',  re:/FREIGHT|OTHER_ALLOW|TOTAL_FREIGHT_OTHER/,
+     ord:['FREIGHT_ALLOWANCES_PER_UNIT','OTHER_ALLOWANCES_PER_UNIT','TOTAL_FREIGHT_OTHER_PER_UNIT']},
+    {id:'netcost', label:'',                           re:/^NET_COST/,
+     ord:['NET_COST_PER_UNIT']},
+    {id:'retail',  label:'ALLOWANCES (RETAIL)',         re:/SHIP_TO|TXN_ALLOW|TRANSACTION|FLAT_ALLOW|NEW_ITEM|TOTAL_BACKEND|TOTAL_RETAIL|TOTAL_ALLOW(?!ANCE_RATE)/,
+     ord:['SHIP_TO_STORE_PER_UNIT','SHIP_TO_STORE_ALLOWANCES_PER_UNIT','TRANSACTION_ALLOWANCES_PER_UNIT','TOTAL_TXN_ALLOWANCES_PER_UNIT','FLAT_ALLOWANCES_PER_UNIT','TOTAL_FLAT_ALLOWANCES_PER_UNIT','TOTAL_NEW_ITEM_ALLOWANCE_AMT_PER_UNIT','TOTAL_BACKEND_ALLOWANCES_PER_UNIT','TOTAL_ALLOWANCE_PER_UNIT']},
+    {id:'final',   label:'',                           re:/DEAD_NET_COST|MARKDOWN|BILL_OUT|BOG_COMP|AIV|DEAD_NET_GROSS|ALLOWANCE_RATE|REGULAR_RETAIL|REGULAR_PRICE|PROMO/,
+     ord:['DEAD_NET_COST_PER_UNIT','AIV_PER_UNIT','AIV','MARKDOWN_AMT_PER_UNIT','MARKDOWN_PER_UNIT','BILL_OUT_GROSS_PER_UNIT','BOG_COMPRESSION_PER_UNIT','BOG_COMP_PER_UNIT','DEAD_NET_GROSS_PER_UNIT','ALLOWANCE_RATE_PER_UNIT','REGULAR_RETAIL_PER_UNIT','REGULAR_PRICE_PER_UNIT','PROMO_RETAIL_PER_UNIT','PROMO_PRICE_PER_UNIT']},
+  ];
+  /* Bold milestone rows and blue-dot primary metrics */
+  var _IS_BOLD = {VENDOR_LIST_COST_PER_UNIT:1, TOTAL_BUYING_ALLOWANCES_PER_UNIT:1, TOTAL_FREIGHT_OTHER_PER_UNIT:1, NET_COST_PER_UNIT:1, TOTAL_BACKEND_ALLOWANCES_PER_UNIT:1, DEAD_NET_COST_PER_UNIT:1, AIV_PER_UNIT:1, AIV:1, DEAD_NET_GROSS_PER_UNIT:1};
+  var _IS_BLUE = {VENDOR_LIST_COST_PER_UNIT:1, TOTAL_BUYING_ALLOWANCES_PER_UNIT:1, TOTAL_FREIGHT_OTHER_PER_UNIT:1, NET_COST_PER_UNIT:1, TOTAL_BACKEND_ALLOWANCES_PER_UNIT:1, DEAD_NET_COST_PER_UNIT:1, DEAD_NET_GROSS_PER_UNIT:1, AIV_PER_UNIT:1, AIV:1};
+  /* Human-readable display labels — covers both singular and plural field naming variants */
+  var _LABELS = {
+    VENDOR_LIST_COST_PER_UNIT:              'a. Vendor List Cost',
+    OFF_INVOICE_ALLOWANCE_PER_UNIT:         'Off Invoice Allowance',
+    OFF_INVOICE_ALLOWANCES_PER_UNIT:        'Off Invoice Allowance',
+    PRICE_BREAK_PER_UNIT:                   'Price Break Allowance',
+    PRICE_BREAK_ALLOWANCES_PER_UNIT:        'Price Break Allowance',
+    BILLBACK_ALLOWANCES_PER_UNIT:           'Bill Back Allowance',
+    TOTAL_BUYING_ALLOWANCES_PER_UNIT:       'b. Total Buying Allowances',
+    FREIGHT_ALLOWANCES_PER_UNIT:            'Freight Allowance',
+    OTHER_ALLOWANCES_PER_UNIT:              'Other Allowance',
+    TOTAL_FREIGHT_OTHER_PER_UNIT:           'c. Total Freight & Other',
+    NET_COST_PER_UNIT:                      'd. Net Cost (a-b-c)',
+    SHIP_TO_STORE_PER_UNIT:                 'Ship to Store Allowance',
+    SHIP_TO_STORE_ALLOWANCES_PER_UNIT:      'Ship to Store Allowance',
+    TRANSACTION_ALLOWANCES_PER_UNIT:        'Transaction Allowance',
+    TOTAL_TXN_ALLOWANCES_PER_UNIT:          'Transaction Allowance',
+    FLAT_ALLOWANCES_PER_UNIT:               'Flat Allowance',
+    TOTAL_FLAT_ALLOWANCES_PER_UNIT:         'Flat Allowance',
+    TOTAL_NEW_ITEM_ALLOWANCE_AMT_PER_UNIT:  'New Item Allowance',
+    TOTAL_BACKEND_ALLOWANCES_PER_UNIT:      'e. Total Retail Allowances',
+    TOTAL_ALLOWANCE_PER_UNIT:               'Total Allowances',
+    DEAD_NET_COST_PER_UNIT:                 'f. Dead Net Cost (d-e)',
+    AIV_PER_UNIT:                           'g. AIV',
+    AIV:                                    'g. AIV',
+    MARKDOWN_AMT_PER_UNIT:                  'Markdown $',
+    MARKDOWN_PER_UNIT:                      'Markdown $',
+    BILL_OUT_GROSS_PER_UNIT:                'Book Gross (g-d)',
+    BOG_COMPRESSION_PER_UNIT:               'BOG compression / unit',
+    BOG_COMP_PER_UNIT:                      'BOG compression / unit',
+    DEAD_NET_GROSS_PER_UNIT:                'Dead Net Gross',
+    REGULAR_RETAIL_PER_UNIT:                'Regular Retail Price',
+    REGULAR_PRICE_PER_UNIT:                 'Regular Retail Price',
+    PROMO_RETAIL_PER_UNIT:                  'Promo Retail Price',
+    PROMO_PRICE_PER_UNIT:                   'Promo Retail Price',
+    ALLOWANCE_RATE_PER_UNIT:                'Allowance Rate / unit',
+  };
+
+  /* ── Metric tooltip definitions ─────────────────────────────── */
+  var _TIPS = {
+    VENDOR_LIST_COST_PER_UNIT:             {formula:'Starting point: the vendor\'s published price per unit', desc:'The "list price" your vendor charges before any discounts. Every allowance and deduction in this table works to reduce what you actually end up paying.'},
+    OFF_INVOICE_ALLOWANCE_PER_UNIT:        {formula:'Instant discount — taken straight off your invoice', desc:'A discount the vendor removes from your bill at the time of purchase. No claims needed — you pay less right away. Reduces what you pay toward Net Cost (d).'},
+    OFF_INVOICE_ALLOWANCES_PER_UNIT:       {formula:'Instant discount — taken straight off your invoice', desc:'A discount the vendor removes from your bill at the time of purchase. No claims needed — you pay less right away. Reduces what you pay toward Net Cost (d).'},
+    PRICE_BREAK_ALLOWANCES_PER_UNIT:       {formula:'Volume discount — bigger orders earn a lower price', desc:'When your purchase hits an agreed quantity threshold, the vendor drops the price per unit. The more you buy, the better the break — reduces your cost toward Net Cost (d).'},
+    PRICE_BREAK_PER_UNIT:                  {formula:'Volume discount — bigger orders earn a lower price', desc:'When your purchase hits an agreed quantity threshold, the vendor drops the price per unit. The more you buy, the better the break — reduces your cost toward Net Cost (d).'},
+    FLAT_ALLOWANCES_PER_UNIT:              {formula:'Fixed per-unit credit applied at invoice', desc:'A flat credit from the vendor that applies regardless of volume. It\'s included in your invoice calculation and reduces cost toward Net Cost (d).'},
+    TOTAL_FLAT_ALLOWANCES_PER_UNIT:        {formula:'Fixed per-unit credit applied at invoice', desc:'A flat credit from the vendor that applies regardless of volume. It\'s included in your invoice calculation and reduces cost toward Net Cost (d).'},
+    NET_COST_PER_UNIT:                     {formula:'d = Vendor List Cost minus all buying & freight discounts', desc:'What you actually pay per unit after all front-end discounts (invoice allowances, price breaks, freight credits). Back-end allowances (e) are then subtracted from this to reach Dead Net Cost (f).'},
+    SHIP_TO_STORE_PER_UNIT:                {formula:'Vendor covers part of DC-to-store delivery cost', desc:'The vendor reimburses part of the cost to ship product from your distribution centre to individual stores. You claim this after purchase — it adds to your Total Retail Allowances (e) and reduces Dead Net Cost (f).'},
+    SHIP_TO_STORE_ALLOWANCES_PER_UNIT:     {formula:'Vendor covers part of DC-to-store delivery cost', desc:'The vendor reimburses part of the cost to ship product from your distribution centre to individual stores. You claim this after purchase — it adds to your Total Retail Allowances (e) and reduces Dead Net Cost (f).'},
+    TRANSACTION_ALLOWANCES_PER_UNIT:       {formula:'Per-unit rebate earned on each promotional purchase event', desc:'A rebate the vendor pays each time you make a qualifying promotional purchase (e.g. a Hi-Lo buy event). Claimed after the event and contributes to Total Retail Allowances (e).'},
+    TOTAL_TXN_ALLOWANCES_PER_UNIT:         {formula:'Per-unit rebate earned on each promotional purchase event', desc:'A rebate the vendor pays each time you make a qualifying promotional purchase (e.g. a Hi-Lo buy event). Claimed after the event and contributes to Total Retail Allowances (e).'},
+    BILLBACK_ALLOWANCES_PER_UNIT:          {formula:'Vendor credit claimed after period close', desc:'A rebate you collect at the end of the period once actual sales volumes are confirmed by the vendor. You carry the cost upfront and get the money back later — contributes to Total Retail Allowances (e).'},
+    TOTAL_BUYING_ALLOWANCES_PER_UNIT:      {formula:'b = Off Invoice + Bill Back + Price Break per unit', desc:'The combined per-unit value of all front-end buying allowances deducted at invoice. Subtracted from Vendor List Cost (a) — along with freight allowances (c) — to calculate Net Cost (d).'},
+    FREIGHT_ALLOWANCES_PER_UNIT:           {formula:'Vendor chips in toward your inbound freight cost', desc:'The vendor contributes toward the cost of shipping product into your distribution centre. Offsets inbound logistics charges and feeds into Net Cost (d).'},
+    OTHER_ALLOWANCES_PER_UNIT:             {formula:'Miscellaneous vendor credits', desc:'Other vendor payments such as co-op advertising support, display funding, or promotional contributions that don\'t fit neatly into the other categories. Adds to Total Retail Allowances (e).'},
+    TOTAL_FREIGHT_OTHER_PER_UNIT:          {formula:'c = Freight Allowance + Other Allowance per unit', desc:'The combined per-unit value of freight and other allowances. Subtracted from Vendor List Cost (a) — along with buying allowances (b) — to calculate Net Cost (d).'},
+    TOTAL_NEW_ITEM_ALLOWANCE_AMT_PER_UNIT: {formula:'One-time vendor support for listing a new product', desc:'Funding the vendor provides to cover the risk and cost of launching a new item — usually a fixed per-unit payment to support the initial sell-in. Contributes to Total Retail Allowances (e).'},
+    TOTAL_BACKEND_ALLOWANCES_PER_UNIT:     {formula:'e = all post-purchase vendor funding added together', desc:'The total of all back-end vendor payments (Ship-to-Store + Transaction + Billback + Freight + Other + New Item). A higher total means more vendor support — this entire amount is subtracted from Net Cost (d) to calculate Dead Net Cost (f).'},
+    DEAD_NET_COST_PER_UNIT:                {formula:'f = Net Cost (d) minus Total Retail Allowances (e)', desc:'Your true cost per unit after every vendor payment is counted. This is the real cost baseline — your gross profit on each unit is AIV (g) minus this number. The lower Dead Net Cost, the better your margin.'},
+    BILL_OUT_GROSS_PER_UNIT:               {formula:'Price the DC charges to stores per unit', desc:'The price your distribution centre bills to the store. The gap between this and Dead Net Cost (f) is the DC\'s distribution margin — a narrowing gap means less room for the DC.'},
+    BOG_COMPRESSION_PER_UNIT:             {formula:'DC margin is being squeezed', desc:'When the DC\'s selling price to stores gets closer to Dead Net Cost (f), the DC margin shrinks. Heavy promotions are the usual culprit — watch for it squeezing category margin over time.'},
+    BOG_COMP_PER_UNIT:                     {formula:'DC margin is being squeezed', desc:'When the DC\'s selling price to stores gets closer to Dead Net Cost (f), the DC margin shrinks. Heavy promotions are the usual culprit — watch for it squeezing category margin over time.'},
+    REGULAR_RETAIL_PER_UNIT:               {formula:'Everyday shelf price when not on promotion', desc:'The standard price customers pay outside of any deal or promotion. When AIV (g) is much lower than this, it means most of your volume is selling on promotion rather than at full price.'},
+    REGULAR_PRICE_PER_UNIT:                {formula:'Everyday shelf price when not on promotion', desc:'The standard price customers pay outside of any deal or promotion. When AIV (g) is much lower than this, it means most of your volume is selling on promotion rather than at full price.'},
+    PROMO_RETAIL_PER_UNIT:                 {formula:'Discounted price during a promotion', desc:'The reduced shelf price during a promotional event. The gap between Regular Retail and this number shows how deep your discount is — and how much margin you give away per unit on promotion.'},
+    PROMO_PRICE_PER_UNIT:                  {formula:'Discounted price during a promotion', desc:'The reduced shelf price during a promotional event. The gap between Regular Retail and this number shows how deep your discount is — and how much margin you give away per unit on promotion.'},
+    AIV_PER_UNIT:                          {formula:'g = actual average selling price across all weeks', desc:'Average Item Value — what customers actually paid per unit on average, blending regular-price weeks and promotional weeks together. When AIV is well below Regular Retail, promotions are driving most of the volume.'},
+    AIV:                                   {formula:'g = actual average selling price across all weeks', desc:'Average Item Value — what customers actually paid per unit on average, blending regular-price weeks and promotional weeks together. When AIV is well below Regular Retail, promotions are driving most of the volume.'},
+    DEAD_NET_GROSS_PER_UNIT:               {formula:'Gross profit per unit = AIV (g) minus Dead Net Cost (f)', desc:'How much you earn on each unit sold, after all vendor costs and funding are accounted for. This is the key margin number — it tells you whether the item is actually making money at the shelf price you\'re running.'},
+    ALLOWANCE_RATE_PER_UNIT:               {formula:'Vendor funding earned per unit sold', desc:'How much total vendor back-end support you receive for every unit that sells. A higher rate means vendors are covering more of your cost base, making it easier to protect margin even during promotions.'},
+  };
+
+  /* ── Tooltip show / hide ────────────────────────────────────── */
+  var _tipEl = null;
+  function _showTip(icon, base) {
+    var t = _TIPS[base]; if (!t) return;
+    if (!_tipEl) {
+      _tipEl = document.createElement('div');
+      _tipEl.style.cssText = 'position:fixed;z-index:9999;background:#1e293b;color:#f1f5f9;border-radius:10px;' +
+        'padding:13px 15px;font-size:11px;line-height:1.55;width:250px;box-shadow:0 8px 32px rgba(0,0,0,.4);' +
+        'pointer-events:none;opacity:0;transition:opacity .12s';
+      document.body.appendChild(_tipEl);
+    }
+    _tipEl.innerHTML =
+      '<div style="font-size:9.5px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.07em;margin-bottom:4px">Formula</div>' +
+      '<div style="color:#e2e8f0;margin-bottom:10px">' + t.formula + '</div>' +
+      '<div style="font-size:9.5px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.07em;margin-bottom:4px">Why it matters</div>' +
+      '<div style="color:#cbd5e1">' + t.desc + '</div>';
+    var r = icon.getBoundingClientRect(), tipW = 258, vw = window.innerWidth;
+    var left = r.right + 12;
+    if (left + tipW > vw - 8) left = r.left - tipW - 12;
+    _tipEl.style.left = Math.max(8, left) + 'px';
+    _tipEl.style.top  = Math.max(8, r.top - 10) + 'px';
+    _tipEl.style.opacity = '1';
+  }
+  function _hideTip() { if (_tipEl) _tipEl.style.opacity = '0'; }
+
+  function _secIdx(base) { for(var i=0;i<_SECS.length;i++) if(_SECS[i].re.test(base)) return i; return -1; }
+
+  /* ── KPI summary cards ─────────────────────────────────────────── */
+  var _KPI_RE = [
+    {re:/VENDOR_LIST_COST/,       label:'Vendor List Cost'},
+    {re:/DEAD_NET_COST_PER_UNIT/, label:'Dead Net Cost'},
+    {re:/DEAD_NET_GROSS/,         label:'Dead Net Gross'},
+    {re:/^AIV_PER_UNIT$/,         label:'AIV'},
+  ];
+  function _buildKpiHtml(groups) {
+    var kpis=[];
+    _KPI_RE.forEach(function(def){
+      for(var i=0;i<groups.length;i++){
+        if(def.re.test(groups[i].base) && !kpis.some(function(k){return k.label===def.label;})){
+          var g=groups[i].g, p2n=parseFloat(g.p2), dn=parseFloat(g.delta), pn=parseFloat(g.pct);
+          var chgN = !isNaN(dn)?dn:(!isNaN(pn)?pn:NaN);
+          kpis.push({label:def.label, val:isNaN(p2n)?'—':_fmtAbs(p2n),
+            chg:!isNaN(chgN)?_fmtSgn(isNaN(dn)?pn:dn):'—', chgN:chgN}); break;
+        }
+      }
+    });
+    if (!kpis.length) return '';
+    var cols = kpis.length;
+    return '<div style="display:grid;grid-template-columns:repeat('+cols+',1fr);background:#0f172a;flex-shrink:0;border-radius:0">' +
+      kpis.map(function(k,i){
+        var pos = parseFloat(k.chgN) >= 0;
+        var arr = pos ? '▲' : '▼';
+        var chgCol = isNaN(parseFloat(k.chgN)) ? '#64748b' : pos ? '#4ade80' : '#f87171';
+        return '<div style="padding:15px 20px;'+(i>0?'border-left:1px solid #1e293b':'')+'">' +
+          '<div style="font-size:9.5px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px">'+k.label+'</div>' +
+          '<div style="font-size:21px;font-weight:800;color:#f1f5f9;margin-bottom:5px">'+k.val+'</div>' +
+          '<div style="font-size:11px;font-weight:600;color:'+chgCol+'">'+arr+' '+k.chg+' vs LY</div>' +
+        '</div>';
+      }).join('') +
+    '</div>';
+  }
+
+  /* ── P1/P2 → 5-column sectioned table (LY/UNIT | CY/UNIT | CHANGE $ | VS CAT AVG) ── */
+  function _buildP1P2Html(groups) {
+    var byS={};
+    groups.forEach(function(item){
+      var si=_secIdx(item.base), key=si>=0?String(si):'zz';
+      if(!byS[key]) byS[key]=[];
+      byS[key].push(item);
+    });
+    /* Always render sections in the fixed waterfall order, not data key order */
+    var sOrder=['0','1','2','3','4','5','zz'];
+
+    var html='', shown=0;
+    sOrder.forEach(function(key){
+      var items=byS[key]||[], si=parseInt(key);
+      var sec=(!isNaN(si)&&si<_SECS.length)?_SECS[si]:null;
+      var secLabel=sec?sec.label:'OTHER';
+      /* Sort items within section by the defined ord array for consistent waterfall ordering */
+      if(sec&&sec.ord){
+        items=items.slice().sort(function(a,b){
+          var ai=sec.ord.indexOf(a.base), bi=sec.ord.indexOf(b.base);
+          if(ai<0) ai=999; if(bi<0) bi=999;
+          return ai-bi;
+        });
+      }
+      /* Keep all waterfall rows, even $0.00, for structural completeness */
+      var vis=items.filter(function(it){
+        var g=it.g;
+        return !(g.p1===undefined&&g.p2===undefined&&g.delta===undefined&&g.pct===undefined&&g.vcat===undefined);
+      });
+      if(!vis.length) return;
+
+      /* Only render section header row when label is non-empty */
+      if(secLabel){
+        html+='<tr><td colspan="5" style="padding:8px 16px 5px;font-size:9px;font-weight:800;'+
+          'color:#64748b;text-transform:uppercase;letter-spacing:.1em;background:#f8fafc;'+
+          'border-bottom:1px solid #e2e8f0;'+(shown>0?'border-top:1.5px solid #e2e8f0':'')+'">' +
+          secLabel+'</td></tr>';
+      }
+
+      vis.forEach(function(item){
+        var g=item.g, base=item.base;
+        var p1n=parseFloat(g.p1), p2n=parseFloat(g.p2), dn=parseFloat(g.delta), vn=parseFloat(g.vcat);
+        var isBold=!!_IS_BOLD[base], isBlue=!!_IS_BLUE[base];
+        var bothZero=(isNaN(p1n)||p1n===0)&&(isNaN(p2n)||p2n===0);
+        var dot=isBlue?'#3b82f6':'#22c55e';
+        var lpad=isBlue?'16px':'28px';
+        var bg=isBold?'#f8fafc':'transparent';
+        var bord=isBold?'border-top:1px solid #e8ecf0;':'';
+        var label=_LABELS[base]||_titleCase(base.replace(/_PER_UNIT$/,''));
+        var tipIcon=_TIPS[base]
+          ? ' <span onmouseenter="CostLadder._tip(this,\''+base+'\')" onmouseleave="CostLadder._htip()" '+
+            'style="display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;'+
+            'border-radius:50%;border:1.5px solid #94a3b8;color:#94a3b8;font-size:8px;font-weight:800;'+
+            'cursor:default;vertical-align:middle;margin-left:5px;flex-shrink:0;line-height:1;font-style:normal;'+
+            'transition:border-color .12s,color .12s" '+
+            'onmouseover="this.style.borderColor=\'#3b82f6\';this.style.color=\'#3b82f6\'" '+
+            'onmouseout="this.style.borderColor=\'#94a3b8\';this.style.color=\'#94a3b8\'">i</span>'
+          : '';
+        /* Extract letter milestone (a/b/c/d/e/f/g) and render as a styled blue badge */
+        var _lm=label.match(/^([a-g])\.\s*/);
+        var letterBadge='';
+        if(_lm){
+          letterBadge='<span style="display:inline-flex;align-items:center;justify-content:center;'+
+            'width:17px;height:17px;border-radius:50%;background:#1d4ed8;color:#fff;'+
+            'font-size:8.5px;font-weight:800;margin-right:6px;flex-shrink:0;vertical-align:middle">'+
+            _lm[1]+'</span>';
+          label=label.slice(_lm[0].length);
+        }
+        /* LY / UNIT — show dash when zero (indicates no prior-year data) */
+        var lyStr=(isNaN(p1n)||p1n===0)?'—':_fmtAbs(p1n);
+        /* CY / UNIT — colored by vs-category direction */
+        var p2Str=!isNaN(p2n)?_fmtAbs(p2n):'—';
+        var p2Col=(isNaN(vn)||vn===0)?'#0f172a':vn>0?'#16a34a':'#dc2626';
+        /* CHANGE $ — absolute signed; dash when both periods are zero */
+        var dStr=(isNaN(dn)||(dn===0&&bothZero))?'—':_fmtSgn(dn);
+        var dCol=(isNaN(dn)||dn===0)?'#94a3b8':dn>0?'#16a34a':'#dc2626';
+        /* VS CAT AVG — arrow + signed % */
+        var vcStr=(isNaN(vn)||vn===0)?'—':(vn>0?'↑ ':'↓ ')+_fmtPct(vn);
+        var vcCol=(isNaN(vn)||vn===0)?'#94a3b8':vn>0?'#16a34a':'#dc2626';
+        html+=
+          '<tr class="cl-row" data-key="'+base+'" data-label="'+label+'" data-ly="'+(isNaN(p1n)?'':p1n)+'" data-cy="'+(isNaN(p2n)?'':p2n)+'" data-delta="'+(isNaN(dn)?'':dn)+'" data-vcat="'+(isNaN(vn)?'':vn)+'" style="background:'+bg+';'+bord+'">' +
+            '<td style="padding:9px 14px 9px '+lpad+';font-size:'+(isBold?'12.5px':'12px')+';font-weight:'+(isBold?'700':'500')+';color:#0f172a;border-bottom:1px solid #f1f5f9">' +
+              '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:'+dot+';margin-right:8px;vertical-align:middle;margin-bottom:1px;flex-shrink:0"></span>'+letterBadge+label+tipIcon+
+            '</td>'+
+            '<td style="padding:9px 14px;font-size:'+(isBold?'12px':'11.5px')+';font-weight:'+(isBold?'600':'400')+';color:#64748b;text-align:right;border-bottom:1px solid #f1f5f9">'+lyStr+'</td>'+
+            '<td style="padding:9px 14px;font-size:'+(isBold?'12.5px':'12px')+';font-weight:'+(isBold?'800':'600')+';color:'+p2Col+';text-align:right;border-bottom:1px solid #f1f5f9">'+p2Str+'</td>'+
+            '<td style="padding:9px 10px;font-size:11px;font-weight:600;text-align:right;border-bottom:1px solid #f1f5f9;color:'+dCol+'">'+dStr+'</td>'+
+            '<td style="padding:9px 14px;font-size:11px;font-weight:600;text-align:right;border-bottom:1px solid #f1f5f9;color:'+vcCol+'">'+vcStr+'</td>'+
+          '</tr>';
+        shown++;
+      });
+    });
+    return shown
+      ? html
+      : '<tr><td colspan="5" style="padding:32px;text-align:center;color:#94a3b8">No cost data available.</td></tr>';
+  }
+
+  /* ── Auto-generated insight note ───────────────────────────────── */
+  function _buildInsightHtml(groups) {
+    function findG(re) { for(var i=0;i<groups.length;i++) if(re.test(groups[i].base)) return groups[i].g; return null; }
+    var dnc=findG(/DEAD_NET_COST_PER_UNIT/), tba=findG(/TOTAL_BACKEND_ALLOWANCES_PER_UNIT/);
+    var dng=findG(/DEAD_NET_GROSS_PER_UNIT/), aiv=findG(/AIV_PER_UNIT/);
+    if(!dnc||!tba||!dng) return '';
+    var dncD=parseFloat(dnc.delta), dncP=parseFloat(dnc.pct);
+    var tbaD=parseFloat(tba.delta), tbaP=parseFloat(tba.pct);
+    var dngP1=parseFloat(dng.p1), dngP2=parseFloat(dng.p2), dngP=parseFloat(dng.pct);
+    var aivP=aiv?parseFloat(aiv.pct):NaN;
+    if(isNaN(dncD)||isNaN(tbaD)||isNaN(dngP1)||isNaN(dngP2)) return '';
+    var t='⚠ Dead net cost '+(dncD>0?'rose':'fell')+' '+_fmtSgn(dncD)+'/unit'+(isNaN(dncP)?'':' ('+_fmtPct(dncP)+')')
+      +' while back-end allowances '+(tbaD>0?'grew':'fell')+' '+_fmtSgn(tbaD)+'/unit'+(isNaN(tbaP)?'':' ('+_fmtPct(tbaP)+')')+'.';
+    t+=' Net result: dead net gross '+(dngP2>dngP1?'expanded':'compressed')+' from '+_fmtAbs(dngP1)+' → '+_fmtAbs(dngP2)+(isNaN(dngP)?'':' ('+_fmtPct(dngP)+')')
+      +(isNaN(aivP)||aivP===0?'':' despite AIV '+(aivP>0?'growing':'shrinking')+' '+_fmtPct(aivP))+'.';
+    return '<div style="padding:11px 18px;background:#fefce8;border-top:1px solid #fef08a;font-size:11px;color:#713f12;line-height:1.55">'+t+'</div>';
+  }
+
+  /* ── Legacy Field_Name/Value array → 3-column table ────────────── */
+  function _buildLegacyHtml(data) {
+    var raw=[];
+    if(Array.isArray(data)){
+      data.forEach(function(item){
+        var vals=(item&&item.Values&&Array.isArray(item.Values))?item.Values:
+                 (item&&(item.Field_Name||item.Label||item.field_name)?[item]:[]);
+        vals.forEach(function(v){
+          raw.push({label:(v.Field_Name||v.Label||v.field_name||'').replace(/_/g,' ').trim(),
+            value:v.Value!==undefined?v.Value:v.Period2_Value,
+            delta:v.Category_Avg_Delta!==undefined?v.Category_Avg_Delta:v['%Change'],
+            bold:!!v.Subtotal});
+        });
+      });
+    }
+    if(!raw.length) return '<tr><td colspan="3" style="padding:32px;text-align:center;color:#94a3b8">No cost data.</td></tr>';
+    var inSec=false;
+    return raw.map(function(r,idx){
+      var label=r.label, bold=r.bold;
+      if(/^\*\*.*\*\*$/.test(label)){label=label.replace(/^\*\*/,'').replace(/\*\*$/,'').trim();bold=true;}
+      if(/^[a-f]\.\s/i.test(label)) bold=true;
+      var vn=parseFloat(r.value), dn=parseFloat(r.delta);
+      var hasVal=!isNaN(vn)&&r.value!==null&&r.value!==undefined&&r.value!=='';
+      if(!hasVal&&label&&!bold){
+        inSec=true;
+        return '<tr><td colspan="3" style="padding:'+(idx===0?'10px':'14px')+' 16px 6px;'+
+          'font-size:9px;font-weight:800;color:#64748b;text-transform:uppercase;letter-spacing:.1em;'+
+          'background:#f8fafc;border-bottom:1px solid #f1f5f9;'+(idx>0?'border-top:1.5px solid #e2e8f0':'')+'">' +
+          label+'</td></tr>';
+      }
+      var vStr=hasVal?_fmtAbs(vn):'—';
+      var dStr=!isNaN(dn)?(dn>=0?'↗ ':'↘ ')+_fmtPct(dn):'';
+      var dot=inSec&&!bold?'#22c55e':'#3b82f6';
+      var lpad=inSec&&!bold?'28px':'16px';
+      var bg=bold?'#f8fafc':'transparent';
+      var bord=bold?'border-top:1.5px solid #e2e8f0;':'';
+      if(bold) inSec=false;
+      return '<tr style="background:'+bg+';'+bord+'">' +
+        '<td style="padding:9px 14px 9px '+lpad+';font-size:12px;font-weight:'+(bold?'700':'500')+';color:'+(bold?'#0f172a':'#334155')+';border-bottom:1px solid #f1f5f9">' +
+          '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:'+dot+';margin-right:8px;vertical-align:middle;flex-shrink:0"></span>'+label+'</td>'+
+        '<td style="padding:9px 14px;font-size:'+(bold?'13px':'12.5px')+';font-weight:'+(bold?'800':'600')+';color:#0f172a;text-align:right;border-bottom:1px solid #f1f5f9">'+vStr+'</td>'+
+        '<td style="padding:9px 14px;font-size:11px;font-weight:600;text-align:right;border-bottom:1px solid #f1f5f9;color:'+_color(dn)+'">'+dStr+'</td>'+
+      '</tr>';
+    }).join('');
+  }
+
+  /* ── Compute b and c subtotals from components if absent in data ─── */
+  function _computeDerivedTotals(groups) {
+    function find(base) { return groups.find(function(g){return g.base===base;}); }
+    function sumOf(bases) {
+      var p1=0,p2=0,hp1=false,hp2=false;
+      bases.forEach(function(base){
+        var g=find(base); if(!g) return;
+        var v1=parseFloat(g.g.p1),v2=parseFloat(g.g.p2);
+        if(!isNaN(v1)){p1+=v1;hp1=true;} if(!isNaN(v2)){p2+=v2;hp2=true;}
+      });
+      if(!hp1&&!hp2) return null;
+      var d=(hp1&&hp2)?p2-p1:null, pct=(d!==null&&p1!==0)?(d/Math.abs(p1)*100):null;
+      return {p1:hp1?p1:undefined, p2:hp2?p2:undefined,
+              delta:d!==null?d:undefined, pct:pct!==null?pct:undefined};
+    }
+    /* b: compute from individual buying allowances if TOTAL_BUYING not in data */
+    if(!find('TOTAL_BUYING_ALLOWANCES_PER_UNIT')){
+      var bs=sumOf(['OFF_INVOICE_ALLOWANCE_PER_UNIT','OFF_INVOICE_ALLOWANCES_PER_UNIT',
+                    'BILLBACK_ALLOWANCES_PER_UNIT','PRICE_BREAK_PER_UNIT','PRICE_BREAK_ALLOWANCES_PER_UNIT']);
+      if(bs) groups.push({base:'TOTAL_BUYING_ALLOWANCES_PER_UNIT', g:bs});
+    }
+    /* c: always compute — this field never exists in raw data */
+    if(!find('TOTAL_FREIGHT_OTHER_PER_UNIT')){
+      var cs=sumOf(['FREIGHT_ALLOWANCES_PER_UNIT','OTHER_ALLOWANCES_PER_UNIT']);
+      if(cs) groups.push({base:'TOTAL_FREIGHT_OTHER_PER_UNIT', g:cs});
+    }
+  }
+
+  /* ── open() ────────────────────────────────────────────────────── */
+  function open(driversJson, productName, upcNbr) {
+    var data;
+    try { data = typeof driversJson==='string' ? JSON.parse(driversJson) : driversJson; }
+    catch(e) { return; }
+    if(Array.isArray(data)&&data.length===1&&data[0]&&data[0].Values) data=data[0].Values;
+
+    _ensureOverlay();
+    document.getElementById('clTitle').textContent = 'Cost Breakup';
+    document.getElementById('clSub').textContent = productName+(upcNbr?' · '+upcNbr:'');
+
+    var isObj = data&&!Array.isArray(data)&&typeof data==='object';
+    var groups = isObj ? _parseP1P2(data) : null;
+    if(groups) _computeDerivedTotals(groups);
+
+    document.getElementById('clKpis').innerHTML = '';
+
+    /* Dynamic table header + body */
+    var thead = document.getElementById('clThead');
+    var tbody = document.getElementById('clBody');
+    var thTd  = 'style="padding:9px 14px;font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.07em;border-bottom:1.5px solid #e2e8f0"';
+    var thBase='padding:9px 14px;font-size:9px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.07em;border-bottom:1.5px solid #e2e8f0';
+    if(groups){
+      thead.innerHTML='<tr style="background:#f8fafc;position:sticky;top:0;z-index:2">'+
+        '<th style="'+thBase+';padding:9px 16px">COST STEP</th>'+
+        '<th style="'+thBase+';text-align:right">LY / UNIT</th>'+
+        '<th style="'+thBase+';text-align:right">CY / UNIT</th>'+
+        '<th style="'+thBase+';text-align:right;padding:9px 10px">CHANGE $</th>'+
+        '<th style="'+thBase+';text-align:right">VS CAT AVG</th>'+
+      '</tr>';
+      tbody.innerHTML = _buildP1P2Html(groups);
+      document.getElementById('clInsight').innerHTML = _buildInsightHtml(groups);
+    } else {
+      thead.innerHTML='<tr style="background:#f8fafc;position:sticky;top:0;z-index:2">'+
+        '<th style="'+thBase+';padding:9px 16px">COST STEP</th>'+
+        '<th style="'+thBase+';text-align:right">VALUE</th>'+
+        '<th style="'+thBase+';text-align:right">&Delta; VS CATEGORY</th>'+
+      '</tr>';
+      tbody.innerHTML = _buildLegacyHtml(Array.isArray(data)?data:[]);
+      document.getElementById('clInsight').innerHTML = '';
+    }
+    _overlay.style.display = 'flex';
+  }
+
+  function close() { if(_overlay) _overlay.style.display='none'; }
+
+  function _ensureOverlay() {
+    if(_overlay) return;
+    var div=document.createElement('div');
+    div.innerHTML=
+      '<div id="clOverlay" onclick="if(event.target===this)CostLadder.close()" '+
+        'style="position:fixed;inset:0;z-index:8000;display:flex;align-items:flex-start;justify-content:center;padding-top:48px;background:rgba(15,23,42,.5)">' +
+        '<div style="background:#fff;border-radius:16px;box-shadow:0 32px 100px rgba(0,0,0,.28);width:740px;max-width:96vw;max-height:88vh;overflow:hidden;display:flex;flex-direction:column">' +
+          /* modal header */
+          '<div style="padding:18px 22px 14px;border-bottom:1px solid #f1f5f9;display:flex;align-items:flex-start;justify-content:space-between;flex-shrink:0">' +
+            '<div>' +
+              '<div style="font-size:16px;font-weight:700;color:#0f172a;display:flex;align-items:center;gap:8px">' +
+                '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="15" y2="12"/><line x1="3" y1="18" x2="9" y2="18"/><polyline points="16 15 19 18 22 15"/><line x1="19" y1="10" x2="19" y2="18"/></svg>' +
+                '<span id="clTitle">Cost Breakup</span>' +
+              '</div>' +
+              '<div style="font-size:10.5px;color:#64748b;margin-top:3px;margin-left:25px" id="clSub"></div>' +
+            '</div>' +
+            '<button onclick="CostLadder.close()" style="width:30px;height:30px;border:1px solid #e2e8f0;border-radius:7px;background:#fff;cursor:pointer;font-size:18px;color:#94a3b8;display:flex;align-items:center;justify-content:center;flex-shrink:0;line-height:1">&times;</button>' +
+          '</div>' +
+          /* KPI strip */
+          '<div id="clKpis" style="flex-shrink:0"></div>' +
+          /* scrollable table */
+          '<div style="overflow-y:auto;flex:1">' +
+            '<table style="width:100%;border-collapse:collapse">' +
+              '<thead id="clThead"></thead>' +
+              '<tbody id="clBody"></tbody>' +
+            '</table>' +
+            '<div id="clInsight"></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(div);
+    _overlay=document.getElementById('clOverlay');
+    document.addEventListener('keydown',function(e){if(e.key==='Escape') close();});
+  }
+
+  return { open: open, close: close, _tip: _showTip, _htip: _hideTip };
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,2062 @@
+# """
+# agent_service.py — Retail Analytics Agent (v3)
+# ================================================
+# True open-ended agent: GPT-4o decides WHAT to ask Genie based on full
+# schema awareness + conversation history. Handles any question.
+
+# Architecture per turn:
+#   1. Load history + drill-state from SQLite
+#   2. Build messages:  system(schema) + history + state + user question
+#   3. GPT-4o loop:
+#        a. GPT-4o decides whether to call query_genie (tool) or answer directly
+#        b. If tool call → run Genie → feed result back to GPT-4o
+#        c. GPT-4o may call query_genie multiple times for complex questions
+#        d. When done → final answer
+#   4. Extract entities from answer → update drill-state
+#   5. Persist to SQLite
+# """
+
+# from __future__ import annotations
+# import json, logging, os, re, uuid, pathlib
+# from typing import Optional
+
+# log = logging.getLogger(__name__)
+# # ── Genie Instructions — loaded from markdown file ────────────────────────────
+# # Edit genie_instructions.md to change Genie behaviour — no Python changes needed.
+# def _load_genie_instructions() -> str:
+#     paths = [
+#         pathlib.Path(__file__).parent.parent / 'genie_instructions.md',
+#         pathlib.Path(__file__).parent / 'genie_instructions.md',
+#     ]
+#     for p in paths:
+#         if p.exists():
+#             return p.read_text(encoding='utf-8')
+#     return ''
+
+# _GENIE_INSTRUCTIONS = _load_genie_instructions()
+
+# def _load_agent_instructions() -> str:
+#     """Load GPT-4o agent instructions from markdown file."""
+#     paths = [
+#         pathlib.Path(__file__).parent.parent / 'agent_instructions.md',
+#         pathlib.Path(__file__).parent / 'agent_instructions.md',
+#     ]
+#     for p in paths:
+#         if p.exists():
+#             return p.read_text(encoding='utf-8')
+#     return ''
+
+# _AGENT_INSTRUCTIONS = _load_agent_instructions()
+
+
+# # ── Env ───────────────────────────────────────────────────────────────────────
+# try:
+#     from dotenv import load_dotenv
+#     _here = os.path.dirname(__file__)
+#     for _p in [_here, os.path.join(_here,'..'),
+#                os.path.join(_here,'..','..'),
+#                os.path.join(_here,'..','..','..') ]:
+#         if os.path.exists(os.path.join(_p, '.env')):
+#             load_dotenv(os.path.join(_p, '.env')); break
+# except ImportError:
+#     pass
+
+# OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '')
+# AGENT_MODEL    = os.getenv('OPENAI_AGENT_MODEL', 'gpt-4o')
+# MAX_TURNS      = int(os.getenv('OPENAI_AGENT_MAX_TURNS', '6'))
+
+# _client = None
+# def _get_client():
+#     global _client
+#     if _client is None:
+#         from openai import OpenAI
+#         _client = OpenAI(api_key=OPENAI_API_KEY)
+#     return _client
+
+# def is_configured() -> bool:
+#     return bool(OPENAI_API_KEY)
+
+# _genie_conv_ids: dict = {}   # thread_id → genie conversation_id
+
+# # ══════════════════════════════════════════════════════════════════════════════
+# # SYSTEM PROMPT — the heart of the agent
+# # GPT-4o reads this before every response. It contains:
+# #   1. Full data schema (what Genie can query)
+# #   2. How to use conversation history
+# #   3. Answer quality rules
+# #   4. Output format rules
+# # ══════════════════════════════════════════════════════════════════════════════
+
+
+# _SYSTEM_PROMPT = """{AGENT_INSTRUCTIONS}
+
+# ═══════════════════════════════════════════════
+# DATA SCHEMA — the ONLY table Genie can query
+# ═══════════════════════════════════════════════
+
+# Table: box_ai_databrick_merch.default.upc_weekly_clean_unmasked
+# Every row = one UPC in one fiscal week.
+
+# DIMENSION COLUMNS:
+#   DIVISION_ID, DIVISION                      — e.g. "Grocery & Everyday Essentials"
+#   DEPARTMENT_ID, DEPARTMENT                  — e.g. "Beverages"
+#   CATEGORY_ID, CATEGORY                      — e.g. "Carbonated Soft Drinks"
+#   CLASS_ID, CLASS                            — e.g. "Cola"
+#   BRAND                                      — e.g. "Coca-Cola", "Sprite", "Starry"
+#   UPC_NBR, ITEM_DESC, UPC_ID_NAME           — item identifiers
+#   NATIONAL_COMMON_RETAIL_CD (NCRC)           — price group code
+#   NATIONAL_COMMON_RETAIL_CD_DSC (NCRC_DSC)  — price group description
+#   COMMON_ITEM_GROUP_CD (CIG), COMMON_ITEM_GROUP_DSC (CIG_DSC)
+#   ASM                                        — area sales manager
+#   FISCAL_YEAR_NBR, FISCAL_WEEK_NBR, FISCAL_PERIOD_NBR, FISCAL_QTR
+#   FISCAL_WEEK_NBR_LY, FISCAL_YEAR_NBR_LY   — same week/year last year
+#   INCOMPLETE_WEEK_FLAG                       — 0=complete, 1=incomplete. Do NOT filter by default.
+
+# METRIC COLUMNS (use in SUM/AVG/GROUP BY):
+#   NET_AMT (net sales $), GROSS_AMT, ITEM_QTY (units), AGP_AMT (profit $),
+#   AIV (avg item value), TOTAL_MARKDOWN_AMT, AGP_RATE (profit % as decimal),
+#   SALES_MIX, ECOMM_MIX, COST_OF_GOODS_AMT
+
+# {GENIE_INSTRUCTIONS}
+
+# CONVERSATION HISTORY & CONTEXT:
+# {DRILL_STATE}
+
+# Active filter: {FILTER_DEFAULTS}
+# """
+
+# # ── Tool definition ───────────────────────────────────────────────────────────
+# _TOOLS = [
+#     {
+#         "type": "function",
+#         "function": {
+#             "name": "query_genie",
+#             "description": (
+#                 "Query Databricks Unity Catalog via Genie natural-language SQL engine. "
+#                 "Use for ANY question about retail data: revenue, units, AGP, market share, "
+#                 "departments, categories, items, vendors, stores, weekly trends, YoY changes."
+#             ),
+#             "parameters": {
+#                 "type": "object",
+#                 "properties": {
+#                     "question": {
+#                         "type": "string",
+#                         "description": (
+#                             "Precise natural-language question for Genie. "
+#                             "Must specify: metric, entity level, time period, sort order."
+#                         )
+#                     }
+#                 },
+#                 "required": ["question"]
+#             }
+#         }
+#     }
+# ]
+
+
+# # ══════════════════════════════════════════════════════════════════════════════
+# # DRILL-DOWN STATE
+# # ══════════════════════════════════════════════════════════════════════════════
+
+# class DrillState:
+#     def __init__(self):
+#         self.level        = 'division'
+#         self.entity       = ''
+#         self.metric       = 'revenue'
+#         self.period       = 'year_to_date'
+#         self.worst_dept   = ''
+#         self.worst_cat    = ''
+#         self.worst_item   = ''
+#         self.last_answer_snippet = ''
+
+#     def to_dict(self): return self.__dict__.copy()
+
+#     @classmethod
+#     def from_dict(cls, d):
+#         s = cls()
+#         for k, v in d.items():
+#             if hasattr(s, k): setattr(s, k, v)
+#         return s
+
+#     def as_prompt_block(self) -> str:
+#         period_map = {
+#             'year_to_date':   'Year to Date (YTD)',
+#             'last_52_weeks':  'Last 52 Weeks (L52W)',
+#             'last_26_weeks':  'Last 26 Weeks (L26W)',
+#             'last_12_weeks':  'Last 12 Weeks (L12W)',
+#         }
+#         period_label = period_map.get(self.period, self.period)
+#         lines = [
+#             f"ACTIVE TIME PERIOD: {period_label} ← use this unless user specifies different",
+#             f"ACTIVE LEVEL: {self.level}",
+#             f"ACTIVE METRIC: {self.metric}",
+#         ]
+#         if self.entity:
+#             lines.append(f"ACTIVE ENTITY: {self.entity} ← filter to this unless user changes it")
+#         if self.worst_dept:
+#             lines.append(f"Worst/focus department from last answer: {self.worst_dept}")
+#         if self.worst_cat:
+#             lines.append(f"Worst/focus category from last answer: {self.worst_cat}")
+#         if self.worst_item:
+#             lines.append(f"Worst/focus item from last answer: {self.worst_item}")
+#         if self.last_answer_snippet:
+#             lines.append(f"Last answer context: {self.last_answer_snippet}")
+#         lines.append("REMINDER: Inherit period and entity above for all follow-up queries unless user explicitly changes them.")
+#         return '\n'.join(lines)
+
+
+# def _load_state(tid: str) -> DrillState:
+#     try:
+#         from services.conversation_store import get_drill_state
+#         d = get_drill_state(tid)
+#         return DrillState.from_dict(d) if d else DrillState()
+#     except Exception:
+#         return DrillState()
+
+# def _save_state(tid: str, state: DrillState):
+#     try:
+#         from services.conversation_store import save_drill_state
+#         save_drill_state(tid, state.to_dict())
+#     except Exception:
+#         pass
+
+
+# def _update_state_from_result(state: DrillState, rows: list,
+#                                answer: str, question: str) -> DrillState:
+#     """
+#     After each answer, extract entities and update state for next turn.
+#     This lets vague follow-ups like "which categories?" resolve correctly.
+#     """
+#     if answer:
+#         state.last_answer_snippet = answer[:300]
+
+#     # Infer period ONLY when user explicitly mentions one — otherwise inherit from state
+#     q = question.lower()
+#     if 'year to date' in q or ' ytd' in q:
+#         state.period = 'year_to_date'
+#     elif 'last 52' in q or 'l52' in q or '52 week' in q:
+#         state.period = 'last_52_weeks'
+#     elif 'last 26' in q or 'l26' in q or '26 week' in q:
+#         state.period = 'last_26_weeks'
+#     elif 'last 12' in q or 'l12' in q or '12 week' in q:
+#         state.period = 'last_12_weeks'
+#     # else: keep state.period — inherit from prior turn
+
+#     # Infer metric ONLY when explicitly mentioned — otherwise inherit
+#     if any(w in q for w in ['revenue','sales','net amt']):
+#         state.metric = 'revenue'
+#     elif any(w in q for w in ['unit','volume','qty']):
+#         state.metric = 'units'
+#     elif any(w in q for w in ['agp','margin','contribution']):
+#         state.metric = 'agp'
+#     elif 'market share' in q:
+#         state.metric = 'market_share'
+#     # else: keep state.metric — inherit from prior turn
+
+#     if not rows:
+#         return state
+
+#     # Find worst row (lowest % change)
+#     CHG_COLS = ['SALES_PCT_CHG','NET_AMT_PCT_CHG','pct_change',
+#                 'revenue_chg','change_pct','PCT_CHG']
+#     SAL_COLS = ['NET_AMT_P2','SALES_P2','REVENUE_CY','NET_AMT','revenue_cy']
+
+#     def _fv(row, cols):
+#         for c in cols:
+#             if c in row and row[c] is not None:
+#                 try: return float(row[c])
+#                 except: pass
+#         return None
+
+#     scored = [((_fv(r, CHG_COLS) or 0), r) for r in rows]
+#     scored.sort(key=lambda x: x[0])
+#     worst = scored[0][1] if scored else {}
+
+#     DEPT_COLS = ['DEPARTMENT','DEPARTMENT_ID','dept_name']
+#     CAT_COLS  = ['CATEGORY','CATEGORY_ID','cat_name','category']
+#     ITEM_COLS = ['ITEM_DESC','UPC_ID_NAME','product','BRAND','item_name']
+
+#     def _name(row, cols):
+#         for c in cols:
+#             v = row.get(c)
+#             if v and str(v).strip():
+#                 return str(v).strip()
+#         return ''
+
+#     # Update worst at whatever level the rows represent
+#     w_dept = _name(worst, DEPT_COLS)
+#     w_cat  = _name(worst, CAT_COLS)
+#     w_item = _name(worst, ITEM_COLS)
+
+#     if w_dept and 'CATEGORY_ID' not in worst:
+#         state.worst_dept = w_dept
+#         state.level = 'department'
+#         state.entity = w_dept
+#     elif w_cat:
+#         state.worst_cat = w_cat
+#         state.level = 'category'
+#         state.entity = w_cat
+#         if w_dept:
+#             state.worst_dept = w_dept
+#     elif w_item:
+#         state.worst_item = w_item
+#         state.level = 'item'
+#         state.entity = w_item
+
+#     return state
+
+
+# # ══════════════════════════════════════════════════════════════════════════════
+# # PUBLIC ENTRY POINT
+# # ══════════════════════════════════════════════════════════════════════════════
+
+# def run(user_question: str, session_id: Optional[str] = None,
+#         page_context: str = '') -> dict:
+
+#     if not is_configured():
+#         return _err(user_question, session_id,
+#                     'OpenAI not configured — add OPENAI_API_KEY to src/.env')
+
+#     try:
+#         from services.conversation_store import init_db
+#         init_db()
+#     except Exception as e:
+#         log.warning('[Agent] DB init: %s', e)
+
+#     # ── Thread ─────────────────────────────────────────────────────────────────
+#     thread_id = session_id
+#     if not thread_id:
+#         try:
+#             from services.conversation_store import create_thread
+#             thread_id = create_thread(page_context=page_context)
+#         except Exception:
+#             thread_id = str(uuid.uuid4())
+#     else:
+#         try:
+#             from services.conversation_store import get_thread, create_thread
+#             if not get_thread(thread_id):
+#                 thread_id = create_thread(page_context=page_context)
+#         except Exception:
+#             pass
+
+#     # ── Load history + state ───────────────────────────────────────────────────
+#     history = []
+#     try:
+#         from services.conversation_store import get_thread_history
+#         history = get_thread_history(thread_id, max_messages=10)
+#     except Exception:
+#         pass
+
+#     state = _load_state(thread_id)
+
+#     # ── Extract active filter first (needed for system prompt) ───────────────
+#     filter_defaults = ''
+#     if page_context:
+#         fp = re.search(r'Filter Period:\s*([^|]+)', page_context)
+#         fc = re.search(r'Comparison:\s*([^|]+)', page_context)
+#         if fp:
+#             filter_defaults = f"Active Time Period: {fp.group(1).strip()}"
+#             if fc:
+#                 filter_defaults += f"\n    Active Comparison: {fc.group(1).strip()}"
+
+#     # ── Build system prompt with current drill state injected ──────────────────
+#     system_prompt = (_SYSTEM_PROMPT
+#         .replace('{DRILL_STATE}', state.as_prompt_block())
+#         .replace('{GENIE_INSTRUCTIONS}', _GENIE_INSTRUCTIONS)
+#         .replace('{AGENT_INSTRUCTIONS}', _AGENT_INSTRUCTIONS)
+#         .replace('{FILTER_DEFAULTS}', filter_defaults))
+#     # ── Build messages ─────────────────────────────────────────────────────────
+#     messages = [{"role": "system", "content": system_prompt}]
+
+#     # Inject conversation history
+#     if history:
+#         hist_lines = []
+#         for i, m in enumerate(history, 1):
+#             if m.get('question'):
+#                 hist_lines.append(f"Turn {i} User: {m['question']}")
+#             if m.get('answer'):
+#                 ans = m['answer'][:500]
+#                 hist_lines.append(f"Turn {i} Assistant: {ans}")
+
+#         messages.append({
+#             "role": "user",
+#             "content": "[CONVERSATION HISTORY]\n" + '\n'.join(hist_lines) + "\n[END HISTORY]"
+#         })
+#         messages.append({
+#             "role": "assistant",
+#             "content": "Understood. I have read the conversation history and current drill state. Ready for your question."
+#         })
+
+#     # Add page context to question if provided
+#     content = user_question
+#     is_ui_data = user_question.strip().startswith('[UI_DATA]')
+#     if page_context and not is_ui_data:
+#         content = f"{user_question}\n\n[Dashboard Context]\n{page_context}"
+
+#     messages.append({"role": "user", "content": content})
+
+#     # ── [UI_DATA] fast path — answer ONLY from UI values, zero Genie calls ────────
+#     # NOTE: user message is saved inside each branch below (not here) to avoid double-saves
+#     if is_ui_data:
+#         return _handle_ui_data(user_question, page_context, history,
+#                                thread_id, state)
+
+#     # ── History check: can we answer without calling Genie? ──────────────────
+#     # Use GPT-4o-mini to check if prior conversation already has the answer.
+#     # Only skip Genie if the answer is clearly present — never guess.
+#     if history:
+#         history_answer = _try_answer_from_history(user_question, history)
+#         if history_answer:
+#             log.info('[Agent] Answered from history — no Genie call')
+#             followups, clean = _parse_followups(history_answer)
+#             msg_id = None
+#             try:
+#                 from services.conversation_store import save_message
+#                 save_message(thread_id=thread_id, role='user',
+#                              content=user_question, question=user_question)
+#                 msg_id = save_message(
+#                     thread_id=thread_id, role='assistant',
+#                     content=clean, question=user_question,
+#                     answer=clean, sql_query='', followups=followups,
+#                 )
+#             except Exception:
+#                 pass
+#             return {
+#                 'conversation_id': thread_id,
+#                 'message_id':      msg_id,
+#                 'question':        user_question,
+#                 'answer':          clean,
+#                 'sql':             '',
+#                 'rows':            [],
+#                 'row_count':       0,
+#                 'followups':       followups,
+#                 'error':           None,
+#             }
+
+#     # ── Agent configuration ────────────────────────────────────────────────────
+#     tools_to_use = _TOOLS
+#     tool_choice  = 'auto'
+#     genie_conv_id = _genie_conv_ids.get(thread_id)
+#     last_sql, last_rows = '', []
+
+#     # ── Agent loop: GPT-4o decides what to ask Genie ───────────────────────────
+#     for turn in range(MAX_TURNS):
+#         try:
+#             response = _get_client().chat.completions.create(
+#                 model       = AGENT_MODEL,
+#                 messages    = messages,
+#                 tools       = tools_to_use if tools_to_use else None,
+#                 tool_choice = tool_choice if tools_to_use else None,
+#                 temperature = 0.1,   # low temp = consistent answers
+#             )
+#         except Exception as exc:
+#             log.error('[Agent] OpenAI error: %s', exc)
+#             return _err(user_question, thread_id, f'OpenAI error: {exc}')
+
+#         choice = response.choices[0]
+#         messages.append(choice.message)
+
+#         # ── Done — format and return ───────────────────────────────────────────
+#         if choice.finish_reason != 'tool_calls':
+#             raw_answer = choice.message.content or ''
+#             followups, clean_answer = _parse_followups(raw_answer)
+
+#             # Update drill-down state from this answer
+#             state = _update_state_from_result(state, last_rows,
+#                                               clean_answer, user_question)
+#             _save_state(thread_id, state)
+
+#             # Save assistant message
+#             msg_id = None
+#             try:
+#                 from services.conversation_store import save_message
+#                 save_message(thread_id=thread_id, role='user',
+#                              content=user_question, question=user_question)
+#                 msg_id = save_message(
+#                     thread_id=thread_id, role='assistant',
+#                     content=clean_answer, question=user_question,
+#                     answer=clean_answer, sql_query=last_sql,
+#                     followups=followups,
+#                     genie_conv_id=genie_conv_id or '',
+#                 )
+#             except Exception:
+#                 pass
+
+#             return {
+#                 'conversation_id': thread_id,
+#                 'message_id':      msg_id,
+#                 'question':        user_question,
+#                 'answer':          clean_answer,
+#                 'sql':             last_sql,
+#                 'rows':            last_rows,
+#                 'row_count':       len(last_rows),
+#                 'followups':       followups,
+#                 'error':           None,
+#             }
+
+#         # ── Tool calls — GPT-4o decided to query Genie ─────────────────────────
+#         for tc in (choice.message.tool_calls or []):
+#             if tc.function.name != 'query_genie':
+#                 messages.append({
+#                     "role": "tool", "tool_call_id": tc.id,
+#                     "content": json.dumps({"error": f"Unknown tool: {tc.function.name}"})
+#                 })
+#                 continue
+
+#             try:
+#                 args = json.loads(tc.function.arguments)
+#             except Exception:
+#                 args = {}
+
+#             q = args.get('question', user_question)
+#             q = _enrich_question(q, page_context)
+#             log.info('[Agent] turn=%d query_genie: %s', turn+1, q)
+
+#             from services.genie_service import ask as genie_ask
+#             genie_result = genie_ask(q, genie_conv_id)
+
+#             if genie_result.get('conversation_id'):
+#                 genie_conv_id = genie_result['conversation_id']
+#                 _genie_conv_ids[thread_id] = genie_conv_id
+
+#             if genie_result.get('sql'):
+#                 last_sql = genie_result['sql']
+#             if genie_result.get('rows'):
+#                 last_rows = genie_result['rows']
+
+#             messages.append({
+#                 "role":         "tool",
+#                 "tool_call_id": tc.id,
+#                 "content":      _fmt_genie(genie_result),
+#             })
+
+#     return _err(user_question, thread_id,
+#                 f'Agent did not converge after {MAX_TURNS} turns.')
+
+
+# # ── [UI_DATA] Handler ─────────────────────────────────────────────────────────
+
+# def _handle_ui_data(question: str, page_context: str,
+#                     history: list, thread_id: str,
+#                     state: DrillState) -> dict:
+#     """
+#     Handle all right-click / UI data questions.
+#     Covers: KPI cards, heatmap tiles, cost ladder rows, table rows.
+
+#     Step 1 — GPT-4o answers from UI values immediately (no Genie)
+#     Step 2 — For revenue/units/AGP: Genie fetches weekly trend for chart
+#     Step 3 — Combine answer + chart + followups
+#     """
+#     import re as _re
+
+#     # ── Detect question type ───────────────────────────────────────────────────
+#     q_lower = question.lower()
+
+#     is_kpi         = 'clicked:' in q_lower and '| kpi summary:' in q_lower
+#     is_heatmap     = 'explain the performance of' in q_lower and 'vs ly)' in q_lower
+#     is_cost_ladder = 'full cost ladder analysis' in q_lower
+#     is_table_row   = '| row data:' in q_lower
+#     is_market_share = 'market share' in q_lower and is_kpi
+
+#     # ── Parse entity and clicked value ────────────────────────────────────────
+#     entity_match  = _re.search(r'Entity:\s*([^|]+)',   question)
+#     clicked_match = _re.search(r'Clicked:\s*([^.]+)',  question)
+#     summary_match = _re.search(r'KPI Summary:\s*([^|]+)', question)
+#     analysing_match = _re.search(r'Analysing:\s*([^|]+)', question)
+
+#     entity   = (entity_match.group(1).strip()   if entity_match   else
+#                 analysing_match.group(1).strip() if analysing_match else 'this entity')
+#     clicked  = clicked_match.group(1).strip() if clicked_match else ''
+#     summary  = summary_match.group(1).strip() if summary_match else ''
+
+#     # Detect metric from clicked text
+#     clicked_lower = clicked.lower()
+#     if 'revenue' in clicked_lower or 'sales' in clicked_lower:
+#         metric_col = 'NET_AMT';   metric_lbl = 'Revenue'
+#     elif 'unit' in clicked_lower:
+#         metric_col = 'ITEM_QTY';  metric_lbl = 'Units'
+#     elif 'agp' in clicked_lower or 'contribution' in clicked_lower or 'margin' in clicked_lower:
+#         metric_col = 'AGP_AMT';   metric_lbl = 'AGP'
+#     elif 'market share' in clicked_lower:
+#         metric_col = None;        metric_lbl = 'Market Share'
+#     else:
+#         metric_col = 'NET_AMT';   metric_lbl = 'Revenue'
+
+
+#     # ── Build the GPT-4o answer prompt ────────────────────────────────────────
+#     COMMON_RULES = """
+# CRITICAL RULES — never violate:
+# 1. Use the EXACT formatted values from the message — never round, truncate or approximate
+#    • 43.94% stays 43.94% (NOT 43%)
+#    • $1.54M stays $1.54M (NOT $1.5M or $1M)
+#    • -0.81 pts stays -0.81 pts (NOT -1 pts)
+# 2. The value in parentheses IS the YoY change — always reference it
+#    • "43.94% (-0.81 pts vs LY)" means current=43.94%, change=-0.81pts
+# 3. NEVER say "without YoY data" or "data not provided" — everything needed is in the message
+# 4. NEVER say "I cannot determine" for values explicitly given
+# 5. Keep answer to 4 bullet points maximum
+# 6. Do NOT mention Genie, databases, or technical systems
+# 7. Strip [UI_DATA] prefix — never show it"""
+
+#     if is_cost_ladder:
+#         prompt = f"""You are a senior retail buying analyst. Analyse this full cost waterfall for a buyer.
+
+# {question}
+
+# {COMMON_RULES}
+
+# COST WATERFALL FRAMEWORK (Vendor List → Dead Net):
+#   Vendor List Cost = starting point (what vendor charges)
+#   - Transaction Allowances = promotional funding from vendor (deduct from cost)
+#   - Buying Allowances = volume/scale rebates
+#   - Freight Allowances = logistics cost recovery
+#   Dead Net Cost = Vendor List - All Allowances (true cost to the business)
+#   COGS = what appears on P&L
+#   AGP $ = Revenue - COGS
+#   AGP % = AGP $ / Revenue
+#   BOG % = Buyer Own Gross % (margin after all store costs)
+
+# ANALYSIS TO PERFORM:
+#   1. Identify where cost increased vs LY (which line in waterfall changed most)
+#   2. Calculate how the change in clicked metric flows through to final margin
+#   3. Check if allowances are covering cost increases or if they fell
+#   4. Determine if this is a vendor-driven or market-driven cost issue
+
+# Answer format:
+# • What "{clicked}" means in the cost waterfall and its role in margin
+# • Exact CY vs LY values and the % change — is this healthy or concerning?
+# • Which part of the waterfall changed most and what it means for dead net margin
+# • Then add 3 specific follow-up questions based on the ACTUAL entity and metrics in this data.
+# NEVER use generic labels. Reference the specific entity name and metric values shown.
+# Format:
+# ```followups
+# ["specific question 1 with entity name?","specific question 2 with metric?","specific question 3?"]
+# ```"""
+
+#     elif is_heatmap:
+#         prompt = f"""You are a retail analytics expert. Explain this heatmap tile performance.
+
+# {question}
+
+# {COMMON_RULES}
+
+# Answer format:
+# • What the metric value means (use EXACT value shown)
+# • Whether it is healthy, concerning, or neutral based on the vs LY change
+# • What the YoY change implies for the business
+# Then add 3 specific follow-up questions referencing the actual entity name and metric values shown.
+# NEVER use generic placeholder text.
+# Format:
+# ```followups
+# ["specific question with actual entity name?","specific metric question?","drill-down question?"]
+# ```"""
+
+#     elif is_table_row:
+#         prompt = f"""You are a retail analytics expert. Explain this table row's performance.
+
+# {question}
+
+# {COMMON_RULES}
+
+# Rules:
+# - Use the EXACT values from each column — never round or approximate
+# - The change/delta values show YoY performance — always reference them
+# - You are analysing {entity} — do NOT refer to a different hierarchy level
+
+# Answer format:
+# • What {entity} performance looks like based on the row data
+# • Whether the YoY changes are healthy, concerning, or neutral
+# • What the trend implies for the business
+# Then add 3 specific follow-up questions referencing the actual entity and metrics shown.
+# Format:
+# ```followups
+# ["specific question about {entity}?","drill-down question?","trend question?"]
+# ```"""
+
+
+    
+
+#     elif is_market_share:
+#         prompt = f"""You are a retail analytics expert. Explain this market share KPI.
+
+# {question}
+
+# {COMMON_RULES}
+
+# Market share specific rules:
+# - State the EXACT market share % (e.g. 43.94% — do NOT round to 43%)
+# - The pts change in parentheses = gain or loss vs last year
+# - Negative pts = losing market share to competitors (concerning)
+# - Positive pts = gaining market share (healthy)
+# - Market share is the % of total food sales that {entity} holds
+# - You are analysing at the {entity} level — do NOT refer to a different hierarchy level
+
+# Answer format:
+# • {entity} holds [EXACT %] of the food market — explain what this means
+# • The [EXACT pts] change vs LY means [gaining/losing] ground — is this concerning?
+# • What this trend implies for competitive positioning of {entity}
+# • One specific action to protect or grow market share
+
+# Then add 3 specific follow-up questions about market share for {entity}.
+# Reference the actual % value and pts change shown.
+# Format:
+# ```followups
+# ["specific question about {entity} market share?","specific question 2?","specific question 3?"]
+# ```"""
+
+#     else:
+#         # Generic KPI (revenue, units, AGP, count)
+#         prompt = f"""You are a retail analytics expert. Explain this KPI to a retail buyer.
+
+# {question}
+
+# {COMMON_RULES}
+
+# All KPIs currently showing: {summary}
+
+# Answer format:
+# • State the EXACT metric value and what it means in plain retail language
+# • Whether it is healthy, concerning, or neutral — based on the EXACT YoY change shown
+# • What the YoY change (in parentheses) implies for the business
+# Then add 3 specific follow-up questions based on what you just answered.
+# Use the actual entity name ({entity}) and metric ({metric_lbl}) and reference specific numbers.
+# NEVER output literal placeholder text.
+
+# Example format only — replace with real questions:
+# ```followups
+# ["Which departments drove the [actual %] change in {metric_lbl}?","Show weekly {metric_lbl} trend for {entity} over last 26 weeks?","Which categories in {entity} have the worst {metric_lbl} performance?"]
+# ```"""
+
+#     # ── Step 1: Get immediate GPT-4o answer from UI values ────────────────────
+#     try:
+#         ui_resp = _get_client().chat.completions.create(
+#             model=AGENT_MODEL,
+#             messages=[{"role": "user", "content": prompt}],
+#             temperature=0,    # deterministic — same KPI = same explanation
+#         )
+#         raw_answer = ui_resp.choices[0].message.content or ''
+#     except Exception as e:
+#         raw_answer = f"Error generating explanation: {e}"
+
+#     followups, ui_answer = _parse_followups(raw_answer)
+
+#     # No Genie call on right-click — answer purely from UI screen values
+#     last_sql, last_rows = '', []
+#     final_answer = ui_answer
+
+#     # ── Save to DB — user + assistant (one save each) ────────────────────────
+#     msg_id = None
+#     try:
+#         from services.conversation_store import save_message
+#         save_message(thread_id=thread_id, role='user',
+#                      content=question, question=question)
+#         msg_id = save_message(
+#             thread_id=thread_id, role='assistant',
+#             content=final_answer, question=question,
+#             answer=final_answer, sql_query=last_sql,
+#             followups=followups,
+#             genie_conv_id=_genie_conv_ids.get(thread_id, ''),
+#         )
+#     except Exception:
+#         pass
+
+#     return {
+#         'conversation_id': thread_id,
+#         'message_id':      msg_id,
+#         'question':        question,
+#         'answer':          final_answer,
+#         'sql':             last_sql,
+#         'rows':            last_rows,
+#         'row_count':       len(last_rows),
+#         'followups':       followups,
+#         'error':           None,
+#     }
+
+
+
+
+# def _try_answer_from_history(question: str, history: list[dict]) -> str | None:
+#     """
+#     Check if the question can be answered from conversation history alone.
+#     Uses GPT-4o-mini (fast + cheap) to make this decision.
+
+#     Returns:
+#         str  — the answer if history is sufficient
+#         None — if Genie must be called for fresh data
+
+#     Conservative rules — returns None (calls Genie) when:
+#     - Question asks for new data not in history ("show me last 26 weeks")
+#     - Question is vague enough that history might not be reliable
+#     - Question asks for a different entity than what history covers
+#     - History has no relevant Q&A pairs
+#     - Any doubt at all — always prefer Genie over a wrong answer
+#     """
+#     if not history:
+#         return None
+
+#     # Build history context — last 6 Q&A pairs
+#     hist_text = ''
+#     for m in history[-6:]:
+#         if m.get('question'):
+#             hist_text += f"Q: {m['question']}\n"
+#         if m.get('answer'):
+#             hist_text += f"A: {m['answer'][:400]}\n\n"
+
+#     if not hist_text.strip():
+#         return None
+
+#     # Steps 5 and 6 of demo story — always answer from GPT reasoning, never Genie
+#     q_lower = question.lower()
+#     promo_keywords   = ['promo', 'promotion', 'recommend', 'tpr', 'discount', 'offer', 'mechanic', 'multi-buy']
+#     project_keywords = ['project', 'projection', 'forecast', 'outlook', 'expect', 'predict', 'next week', 'next 3', 'next 4']
+
+#     is_promo_q   = any(k in q_lower for k in promo_keywords)
+#     is_project_q = any(k in q_lower for k in project_keywords)
+
+#     if is_promo_q or is_project_q:
+#         # Build answer from prior context without Genie
+#         step_type = 'promo recommendations' if is_promo_q else 'units projection'
+#         direct_prompt = f"""You are a retail analytics expert. Answer this question using ONLY
+# the conversation history below — do NOT request any database query.
+
+# CONVERSATION HISTORY:
+# {hist_text}
+
+# QUESTION: {question}
+
+# {"PROMO RECOMMENDATION RULES:" if is_promo_q else "PROJECTION RULES:"}
+# {"- Recommend specific promo mechanics (TPR/multi-buy/BOGOF) with price points and duration" if is_promo_q else "- Show base trend trajectory from data + uplift from recommended promos"}
+# {"- Base on AIV, markdown history, units trend from prior answers" if is_promo_q else "- Express as: base units + promo uplift % = projected units range"}
+# {"- Be specific per NCRC/item identified in prior answers" if is_promo_q else "- Always caveat with historical elasticity basis"}
+# {"- Suggest 3-4 week window, specific price point, expected volume recovery %" if is_promo_q else "- Reference the specific items/NCRCs from prior context"}
+
+# Use bullet points per item. Be specific and actionable.
+# Then add followups:
+# ```followups
+# ["How does the units projection look for these items?","Which other categories show similar unit decline patterns?","What is the markdown coverage for these NCRCs?"]
+# ```"""
+#         try:
+#             resp = _get_client().chat.completions.create(
+#                 model=AGENT_MODEL,
+#                 messages=[{"role": "user", "content": direct_prompt}],
+#                 temperature=0.2,
+#                 max_tokens=800,
+#             )
+#             answer = (resp.choices[0].message.content or '').strip()
+#             if answer:
+#                 log.info('[Agent] Step 5/6 answered from GPT reasoning — no Genie')
+#                 return answer
+#         except Exception as e:
+#             log.warning('[Agent] Step 5/6 GPT answer failed: %s', e)
+#             return None
+
+#     prompt = f"""You are a decision engine for a retail analytics chatbot.
+
+# CONVERSATION HISTORY:
+# {hist_text}
+
+# NEW QUESTION: {question}
+
+# TASK: Decide if the new question can be answered ACCURATELY and COMPLETELY
+# from the conversation history above — WITHOUT querying any database.
+
+# Answer ONLY with one of these two responses:
+
+# 1. If history contains the exact answer — respond with:
+# ANSWER: [your complete answer using only facts from history]
+
+# 2. If Genie/database must be called — respond with:
+# NEED_GENIE
+
+# RULES for choosing NEED_GENIE (be conservative — when in doubt, use NEED_GENIE):
+# - New time period requested (e.g. "last 26 weeks" when history has YTD)
+# - Different entity requested (e.g. history has Dept 7, user asks about Dept 2)
+# - User asks for data not mentioned in history at all
+# - Question needs current/fresh data ("what is it now", "latest", "this week")
+# - Vague question that could mean multiple things
+# - History only partially covers the question
+# - Any number, metric or entity not explicitly stated in history
+
+# RULES for choosing ANSWER (only if ALL conditions met):
+# - The exact metric AND entity AND time period are all in history
+# - The specific number is clearly stated in a prior answer
+# - E.g. "What was Dept 7's revenue decline?" when history says "Dept 7 declined -8.3% to $1.93M in L52W"
+# - E.g. "Which dept had worst decline?" when history already ranked all departments
+
+# Do NOT fabricate or estimate any number. If unsure, use NEED_GENIE."""
+
+#     try:
+#         resp = _get_client().chat.completions.create(
+#             model='gpt-4o-mini',
+#             messages=[{"role": "user", "content": prompt}],
+#             temperature=0,
+#             max_tokens=600,
+#         )
+#         result = (resp.choices[0].message.content or '').strip()
+
+#         if result.startswith('NEED_GENIE') or not result.startswith('ANSWER:'):
+#             return None
+
+#         # Extract the answer
+#         answer = result[len('ANSWER:'):].strip()
+#         if not answer or len(answer) < 10:
+#             return None
+
+#         log.info('[Agent] History sufficient — skipping Genie')
+#         return answer
+
+#     except Exception as e:
+#         log.warning('[Agent] History check failed: %s', e)
+#         return None  # On any error, fall through to Genie
+
+# # ── Helpers ───────────────────────────────────────────────────────────────────
+
+# def _fmt_genie(result: dict) -> str:
+#     """Format Genie result for GPT-4o tool message."""
+#     if result.get('error'):
+#         return json.dumps({"error": result['error'],
+#                            "note": "Try rephrasing the query."})
+#     parts = []
+#     if result.get('answer'):
+#         parts.append(f"Genie answer: {result['answer']}")
+#     if result.get('sql'):
+#         parts.append(f"SQL: {result['sql']}")
+#     rows = result.get('rows', [])
+#     if rows:
+#         parts.append(f"Total rows: {len(rows)}")
+#         parts.append(f"Data (first 20 rows):\n{json.dumps(rows[:20], default=str)}")
+#     else:
+#         parts.append("No data rows returned.")
+#     return '\n\n'.join(parts)
+
+
+# def _parse_followups(answer: str) -> tuple:
+#     match = re.search(r'```followups\s*([\s\S]*?)```', answer, re.IGNORECASE)
+#     if not match:
+#         return [], answer
+#     try:
+#         fups = json.loads(match.group(1).strip())
+#         clean = answer.replace(match.group(0), '').strip()
+#         return fups if isinstance(fups, list) else [], clean
+#     except Exception:
+#         return [], answer
+
+# # ── Question enricher — injects dynamic context before GPT-4o sees it ────────
+
+# def _enrich_question(question: str, page_context: str) -> str:
+#     """
+#     Append hard constraints to the user question so GPT-4o
+#     can't misinterpret time windows, scope, or entity focus.
+#     Replaces dozens of prompt rules with deterministic code.
+#     """
+#     enrichments = []
+
+#     # 1. Active filter from page context
+#     if page_context:
+#         fp = re.search(r'Filter Period:\s*([^|]+)', page_context or '')
+#         fc = re.search(r'Comparison:\s*([^|]+)', page_context or '')
+#         if fp:
+#             enrichments.append(f"[DEFAULT TIME WINDOW: {fp.group(1).strip()}]")
+#         if fc:
+#             enrichments.append(f"[DEFAULT COMPARISON: {fc.group(1).strip()}]")
+
+#     # 2. Data boundaries — always inject
+#     enrichments.append(
+#         "[DATA BOUNDARIES: 2026 has Wk 1-14 (through ~early April). "
+#         "2025 has 53 weeks (complete). 2024 has 52 weeks (complete). "
+#         "Any comparison involving 2026 MUST cap all years to MAX(FISCAL_WEEK_NBR) of 2026.]"
+#     )
+
+#     # 3. Entity scope — extract what user actually mentioned
+#     # 3. Entity scope — extract what user actually mentioned
+#     # Relaxed regex to capture text names instead of just numeric IDs
+#     # 3. Entity scope — extract what user actually mentioned
+#     # Relaxed regex to capture text names instead of just numeric IDs
+#     mentioned = re.findall(
+#         r'(?:department|dept|category|cat|class|brand|vendor)\s*of\s*([A-Za-z\s&]+)|(?:department|dept|category|cat|class|brand|vendor)\s*([A-Za-z\s&]+)',
+#         question, re.IGNORECASE
+#     )
+#     # Flatten tuples and clean up strings
+#     clean_mentioned = [m[0] or m[1] for m in mentioned if (m[0] or m[1])]
+#     if clean_mentioned:
+#         enrichments.append(f"[SCOPE: {', '.join(clean_mentioned).strip()} only]")
+
+#     if enrichments:
+#         return question + "\n\n" + "\n".join(enrichments)
+#     return question
+
+# def _err(question, session_id, msg: str) -> dict:
+#     log.error('[Agent] %s', msg)
+#     return {
+#         'conversation_id': session_id, 'message_id': None,
+#         'question': question, 'answer': '',
+#         'sql': '', 'rows': [], 'row_count': 0,
+#         'followups': [], 'error': msg,
+#     }
+
+
+# def clear_session(session_id: str) -> None:
+#     _genie_conv_ids.pop(session_id, None)
+"""
+agent_service.py — Retail Analytics Agent (v3)
+================================================
+True open-ended agent: GPT-4o decides WHAT to ask Genie based on full
+schema awareness + conversation history. Handles any question.
+
+Architecture per turn:
+  1. Load history + drill-state from SQLite
+  2. Build messages:  system(schema) + history + state + user question
+  3. GPT-4o loop:
+       a. GPT-4o decides whether to call query_genie (tool) or answer directly
+       b. If tool call → run Genie → feed result back to GPT-4o
+       c. GPT-4o may call query_genie multiple times for complex questions
+       d. When done → final answer
+  4. Extract entities from answer → update drill-state
+  5. Persist to SQLite
+"""
+
+from __future__ import annotations
+import json, logging, os, re, uuid, pathlib
+from typing import Optional
+
+log = logging.getLogger(__name__)
+# ── Genie Instructions — loaded from markdown file ────────────────────────────
+# Edit genie_instructions.md to change Genie behaviour — no Python changes needed.
+def _load_genie_instructions() -> str:
+    paths = [
+        pathlib.Path(__file__).parent.parent / 'genie_instructions.md',
+        pathlib.Path(__file__).parent / 'genie_instructions.md',
+    ]
+    for p in paths:
+        if p.exists():
+            return p.read_text(encoding='utf-8')
+    return ''
+
+_GENIE_INSTRUCTIONS = _load_genie_instructions()
+
+def _load_agent_instructions() -> str:
+    """Load GPT-4o agent instructions from markdown file."""
+    paths = [
+        pathlib.Path(__file__).parent.parent / 'agent_instructions.md',
+        pathlib.Path(__file__).parent / 'agent_instructions.md',
+    ]
+    for p in paths:
+        if p.exists():
+            return p.read_text(encoding='utf-8')
+    return ''
+
+_AGENT_INSTRUCTIONS = _load_agent_instructions()
+
+
+# ── Env ───────────────────────────────────────────────────────────────────────
+try:
+    from dotenv import load_dotenv
+    _here = os.path.dirname(__file__)
+    for _p in [_here, os.path.join(_here,'..'),
+               os.path.join(_here,'..','..'),
+               os.path.join(_here,'..','..','..') ]:
+        if os.path.exists(os.path.join(_p, '.env')):
+            load_dotenv(os.path.join(_p, '.env')); break
+except ImportError:
+    pass
+
+OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '')
+AGENT_MODEL    = os.getenv('OPENAI_AGENT_MODEL', 'gpt-4o')
+MAX_TURNS      = int(os.getenv('OPENAI_AGENT_MAX_TURNS', '6'))
+
+_client = None
+def _get_client():
+    global _client
+    if _client is None:
+        from openai import AzureOpenAI
+        _client = AzureOpenAI(
+            api_key=os.getenv('AZURE_OPENAI_API_KEY', ''),
+            azure_endpoint=os.getenv('AZURE_OPENAI_ENDPOINT', ''),
+            api_version=os.getenv('AZURE_OPENAI_API_VERSION', '2025-01-01-preview'),
+        )
+    return _client
+
+def is_configured() -> bool:
+    return bool(os.getenv('AZURE_OPENAI_API_KEY') and os.getenv('AZURE_OPENAI_ENDPOINT'))
+
+_genie_conv_ids: dict = {}   # thread_id → genie conversation_id
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SYSTEM PROMPT — the heart of the agent
+# GPT-4o reads this before every response. It contains:
+#   1. Full data schema (what Genie can query)
+#   2. How to use conversation history
+#   3. Answer quality rules
+#   4. Output format rules
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+_SYSTEM_PROMPT = """{AGENT_INSTRUCTIONS}
+
+═══════════════════════════════════════════════
+DATA SCHEMA — the ONLY table Genie can query
+═══════════════════════════════════════════════
+
+Table: box_ai_databrick_merch.default.upc_weekly_clean_unmasked
+Every row = one UPC in one fiscal week.
+
+DIMENSION COLUMNS:
+  DIVISION_ID, DIVISION                      — e.g. "Grocery & Everyday Essentials"
+  DEPARTMENT_ID, DEPARTMENT                  — e.g. "Beverages"
+  CATEGORY_ID, CATEGORY                      — e.g. "Carbonated Soft Drinks"
+  CLASS_ID, CLASS                            — e.g. "Cola"
+  BRAND                                      — e.g. "Coca-Cola", "Sprite", "Starry"
+  UPC_NBR, ITEM_DESC, UPC_ID_NAME           — item identifiers
+  NATIONAL_COMMON_RETAIL_CD (NCRC)           — price group code
+  NATIONAL_COMMON_RETAIL_CD_DSC (NCRC_DSC)  — price group description
+  COMMON_ITEM_GROUP_CD (CIG), COMMON_ITEM_GROUP_DSC (CIG_DSC)
+  ASM                                        — area sales manager
+  FISCAL_YEAR_NBR, FISCAL_WEEK_NBR, FISCAL_PERIOD_NBR, FISCAL_QTR
+  FISCAL_WEEK_NBR_LY, FISCAL_YEAR_NBR_LY   — same week/year last year
+  INCOMPLETE_WEEK_FLAG                       — 0=complete, 1=incomplete. Do NOT filter by default.
+
+METRIC COLUMNS (use in SUM/AVG/GROUP BY):
+  NET_AMT (net sales $), GROSS_AMT, ITEM_QTY (units), AGP_AMT (profit $),
+  AIV (avg item value), TOTAL_MARKDOWN_AMT, AGP_RATE (profit % as decimal),
+  SALES_MIX, ECOMM_MIX, COST_OF_GOODS_AMT
+
+{GENIE_INSTRUCTIONS}
+
+CONVERSATION HISTORY & CONTEXT:
+{DRILL_STATE}
+
+UPC3 PROMO UI CONTEXT:
+If the dashboard context contains [UPC3_PROMO_UI], treat it as the active promo-planning state from the open modal.
+- For questions about "this promo", "this plan", "selected NCRC", "these tactics", or "Promo UI", answer from UPC3_PROMO_UI first.
+- Do not say promo UI data is unavailable when UPC3_PROMO_UI provides category, optimizer, plan totals, vendors, weeks, NCRC rows, promo entries, or promo history.
+- Use the selected optimizer, active filters, selected NCRC, top NCRCs, vendor concentration, allowances/funding, AGP/margin, unit lift, weekly plan, and promo tactic rows from that context.
+- Only call Genie for extra historical analysis not present in UPC3_PROMO_UI; otherwise answer directly from the supplied modal context.
+- Write like a retail promo-planning analyst: concise, action-oriented, with explicit risks and recommended next actions.
+
+Active filter: {FILTER_DEFAULTS}
+"""
+
+# ── Tool definition ───────────────────────────────────────────────────────────
+_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "query_genie",
+            "description": (
+                "Query Databricks Unity Catalog via Genie natural-language SQL engine. "
+                "Use for ANY question about retail data: revenue, units, AGP, market share, "
+                "departments, categories, items, vendors, stores, weekly trends, YoY changes."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": "string",
+                        "description": (
+                            "Precise natural-language question for Genie. "
+                            "Must specify: metric, entity level, time period, sort order."
+                        )
+                    }
+                },
+                "required": ["question"]
+            }
+        }
+    }
+]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# DRILL-DOWN STATE
+# ══════════════════════════════════════════════════════════════════════════════
+
+class DrillState:
+    def __init__(self):
+        self.level        = 'division'
+        self.entity       = ''
+        self.metric       = 'revenue'
+        self.period       = 'year_to_date'
+        self.worst_dept   = ''
+        self.worst_cat    = ''
+        self.worst_item   = ''
+        self.last_answer_snippet = ''
+
+    def to_dict(self): return self.__dict__.copy()
+
+    @classmethod
+    def from_dict(cls, d):
+        s = cls()
+        for k, v in d.items():
+            if hasattr(s, k): setattr(s, k, v)
+        return s
+
+    def as_prompt_block(self) -> str:
+        period_map = {
+            'year_to_date':   'Year to Date (YTD)',
+            'last_52_weeks':  'Last 52 Weeks (L52W)',
+            'last_26_weeks':  'Last 26 Weeks (L26W)',
+            'last_12_weeks':  'Last 12 Weeks (L12W)',
+        }
+        period_label = period_map.get(self.period, self.period)
+        lines = [
+            f"ACTIVE TIME PERIOD: {period_label} ← use this unless user specifies different",
+            f"ACTIVE LEVEL: {self.level}",
+            f"ACTIVE METRIC: {self.metric}",
+        ]
+        if self.entity:
+            lines.append(f"ACTIVE ENTITY: {self.entity} ← filter to this unless user changes it")
+        if self.worst_dept:
+            lines.append(f"Worst/focus department from last answer: {self.worst_dept}")
+        if self.worst_cat:
+            lines.append(f"Worst/focus category from last answer: {self.worst_cat}")
+        if self.worst_item:
+            lines.append(f"Worst/focus item from last answer: {self.worst_item}")
+        if self.last_answer_snippet:
+            lines.append(f"Last answer context: {self.last_answer_snippet}")
+        lines.append("REMINDER: Inherit period and entity above for all follow-up queries unless user explicitly changes them.")
+        return '\n'.join(lines)
+
+
+def _load_state(tid: str) -> DrillState:
+    try:
+        from services.conversation_store import get_drill_state
+        d = get_drill_state(tid)
+        return DrillState.from_dict(d) if d else DrillState()
+    except Exception:
+        return DrillState()
+
+def _save_state(tid: str, state: DrillState):
+    try:
+        from services.conversation_store import save_drill_state
+        save_drill_state(tid, state.to_dict())
+    except Exception:
+        pass
+
+
+def _update_state_from_result(state: DrillState, rows: list,
+                               answer: str, question: str) -> DrillState:
+    """
+    After each answer, extract entities and update state for next turn.
+    This lets vague follow-ups like "which categories?" resolve correctly.
+    """
+    if answer:
+        state.last_answer_snippet = answer[:300]
+
+    # Infer period ONLY when user explicitly mentions one — otherwise inherit from state
+    q = question.lower()
+    if 'year to date' in q or ' ytd' in q:
+        state.period = 'year_to_date'
+    elif 'last 52' in q or 'l52' in q or '52 week' in q:
+        state.period = 'last_52_weeks'
+    elif 'last 26' in q or 'l26' in q or '26 week' in q:
+        state.period = 'last_26_weeks'
+    elif 'last 12' in q or 'l12' in q or '12 week' in q:
+        state.period = 'last_12_weeks'
+    # else: keep state.period — inherit from prior turn
+
+    # Infer metric ONLY when explicitly mentioned — otherwise inherit
+    if any(w in q for w in ['revenue','sales','net amt']):
+        state.metric = 'revenue'
+    elif any(w in q for w in ['unit','volume','qty']):
+        state.metric = 'units'
+    elif any(w in q for w in ['agp','margin','contribution']):
+        state.metric = 'agp'
+    elif 'market share' in q:
+        state.metric = 'market_share'
+    # else: keep state.metric — inherit from prior turn
+
+    if not rows:
+        return state
+
+    # Find worst row (lowest % change)
+    CHG_COLS = ['SALES_PCT_CHG','NET_AMT_PCT_CHG','pct_change',
+                'revenue_chg','change_pct','PCT_CHG']
+    SAL_COLS = ['NET_AMT_P2','SALES_P2','REVENUE_CY','NET_AMT','revenue_cy']
+
+    def _fv(row, cols):
+        for c in cols:
+            if c in row and row[c] is not None:
+                try: return float(row[c])
+                except: pass
+        return None
+
+    scored = [((_fv(r, CHG_COLS) or 0), r) for r in rows]
+    scored.sort(key=lambda x: x[0])
+    worst = scored[0][1] if scored else {}
+
+    DEPT_COLS = ['DEPARTMENT','DEPARTMENT_ID','dept_name']
+    CAT_COLS  = ['CATEGORY','CATEGORY_ID','cat_name','category']
+    ITEM_COLS = ['ITEM_DESC','UPC_ID_NAME','product','BRAND','item_name']
+
+    def _name(row, cols):
+        for c in cols:
+            v = row.get(c)
+            if v and str(v).strip():
+                return str(v).strip()
+        return ''
+
+    # Update worst at whatever level the rows represent
+    w_dept = _name(worst, DEPT_COLS)
+    w_cat  = _name(worst, CAT_COLS)
+    w_item = _name(worst, ITEM_COLS)
+
+    if w_dept and 'CATEGORY_ID' not in worst:
+        state.worst_dept = w_dept
+        state.level = 'department'
+        state.entity = w_dept
+    elif w_cat:
+        state.worst_cat = w_cat
+        state.level = 'category'
+        state.entity = w_cat
+        if w_dept:
+            state.worst_dept = w_dept
+    elif w_item:
+        state.worst_item = w_item
+        state.level = 'item'
+        state.entity = w_item
+
+    return state
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PUBLIC ENTRY POINT
+# ══════════════════════════════════════════════════════════════════════════════
+
+def run(user_question: str, session_id: Optional[str] = None,
+        page_context: str = '') -> dict:
+
+    if not is_configured():
+        return _err(user_question, session_id,
+                    'OpenAI not configured — add OPENAI_API_KEY to src/.env')
+
+    try:
+        from services.conversation_store import init_db
+        init_db()
+    except Exception as e:
+        log.warning('[Agent] DB init: %s', e)
+
+    # ── Thread ─────────────────────────────────────────────────────────────────
+    thread_id = session_id
+    if not thread_id:
+        try:
+            from services.conversation_store import create_thread
+            thread_id = create_thread(page_context=page_context)
+        except Exception:
+            thread_id = str(uuid.uuid4())
+    else:
+        try:
+            from services.conversation_store import get_thread, create_thread
+            if not get_thread(thread_id):
+                thread_id = create_thread(page_context=page_context)
+        except Exception:
+            pass
+
+    # ── Load history + state ───────────────────────────────────────────────────
+    history = []
+    try:
+        from services.conversation_store import get_thread_history
+        history = get_thread_history(thread_id, max_messages=10)
+    except Exception:
+        pass
+
+    state = _load_state(thread_id)
+
+    # ── Extract active filter first (needed for system prompt) ───────────────
+    filter_defaults = ''
+    if page_context:
+        fp = re.search(r'Filter Period:\s*([^|]+)', page_context)
+        fc = re.search(r'Comparison:\s*([^|]+)', page_context)
+        if fp:
+            filter_defaults = f"Active Time Period: {fp.group(1).strip()}"
+            if fc:
+                filter_defaults += f"\n    Active Comparison: {fc.group(1).strip()}"
+
+    # ── Build system prompt with current drill state injected ──────────────────
+    system_prompt = (_SYSTEM_PROMPT
+        .replace('{DRILL_STATE}', state.as_prompt_block())
+        .replace('{GENIE_INSTRUCTIONS}', _GENIE_INSTRUCTIONS)
+        .replace('{AGENT_INSTRUCTIONS}', _AGENT_INSTRUCTIONS)
+        .replace('{FILTER_DEFAULTS}', filter_defaults))
+    # ── Build messages ─────────────────────────────────────────────────────────
+    messages = [{"role": "system", "content": system_prompt}]
+
+    # Inject conversation history
+    if history:
+        hist_lines = []
+        for i, m in enumerate(history, 1):
+            if m.get('question'):
+                hist_lines.append(f"Turn {i} User: {m['question']}")
+            if m.get('answer'):
+                ans = m['answer'][:500]
+                hist_lines.append(f"Turn {i} Assistant: {ans}")
+
+        messages.append({
+            "role": "user",
+            "content": "[CONVERSATION HISTORY]\n" + '\n'.join(hist_lines) + "\n[END HISTORY]"
+        })
+        messages.append({
+            "role": "assistant",
+            "content": "Understood. I have read the conversation history and current drill state. Ready for your question."
+        })
+
+    # Add page context to question if provided
+    content = user_question
+    is_ui_data = user_question.strip().startswith('[UI_DATA]')
+    if page_context and not is_ui_data:
+        content = f"{user_question}\n\n[Dashboard Context]\n{page_context}"
+
+    messages.append({"role": "user", "content": content})
+
+    # ── [UI_DATA] fast path — answer ONLY from UI values, zero Genie calls ────────
+    # NOTE: user message is saved inside each branch below (not here) to avoid double-saves
+    if is_ui_data:
+        return _handle_ui_data(user_question, page_context, history,
+                               thread_id, state)
+
+    if '[UPC3_PROMO_UI]' in (page_context or ''):
+        direct_prompt = f"""You are a senior retail promo-planning analyst.
+Answer the user's question using ONLY the active UPC3 promo UI context below.
+Do not call or request database data. If a metric is not present, say exactly what is missing.
+
+ACTIVE UPC3 CONTEXT:
+{page_context}
+
+USER QUESTION:
+{user_question}
+
+Answer format:
+- Start with a direct answer.
+- Then give 3-5 concise bullets with exact numbers from the UPC3 context.
+- Include risks and recommended merchant actions when relevant.
+- If selected NCRC data is present, prioritize it for NCRC/detail questions.
+"""
+        try:
+            resp = _get_client().chat.completions.create(
+                model=AGENT_MODEL,
+                messages=[{"role": "user", "content": direct_prompt}],
+                temperature=0.2,
+                max_tokens=900,
+            )
+            clean = (resp.choices[0].message.content or '').strip()
+        except Exception as e:
+            clean = f"AI error while reading UPC3 promo context: {e}"
+        followups, clean = _parse_followups(clean)
+        msg_id = None
+        try:
+            from services.conversation_store import save_message
+            save_message(thread_id=thread_id, role='user',
+                         content=user_question, question=user_question)
+            msg_id = save_message(
+                thread_id=thread_id, role='assistant',
+                content=clean, question=user_question,
+                answer=clean, sql_query='', followups=followups,
+            )
+        except Exception:
+            pass
+        return {
+            'conversation_id': thread_id,
+            'message_id': msg_id,
+            'question': user_question,
+            'answer': clean,
+            'sql': '',
+            'rows': [],
+            'row_count': 0,
+            'followups': followups,
+            'error': None,
+        }
+
+    # ── History check: can we answer without calling Genie? ──────────────────
+    # Use GPT-4o-mini to check if prior conversation already has the answer.
+    # Only skip Genie if the answer is clearly present — never guess.
+    if history:
+        history_answer = _try_answer_from_history(user_question, history)
+        if history_answer:
+            log.info('[Agent] Answered from history — no Genie call')
+            followups, clean = _parse_followups(history_answer)
+            msg_id = None
+            try:
+                from services.conversation_store import save_message
+                save_message(thread_id=thread_id, role='user',
+                             content=user_question, question=user_question)
+                msg_id = save_message(
+                    thread_id=thread_id, role='assistant',
+                    content=clean, question=user_question,
+                    answer=clean, sql_query='', followups=followups,
+                )
+            except Exception:
+                pass
+            return {
+                'conversation_id': thread_id,
+                'message_id':      msg_id,
+                'question':        user_question,
+                'answer':          clean,
+                'sql':             '',
+                'rows':            [],
+                'row_count':       0,
+                'followups':       followups,
+                'error':           None,
+            }
+
+    # ── Agent configuration ────────────────────────────────────────────────────
+    tools_to_use = _TOOLS
+    tool_choice  = 'auto'
+    genie_conv_id = _genie_conv_ids.get(thread_id)
+    last_sql, last_rows = '', []
+
+    # ── Agent loop: GPT-4o decides what to ask Genie ───────────────────────────
+    for turn in range(MAX_TURNS):
+        try:
+            response = _get_client().chat.completions.create(
+                model       = AGENT_MODEL,
+                messages    = messages,
+                tools       = tools_to_use if tools_to_use else None,
+                tool_choice = tool_choice if tools_to_use else None,
+                temperature = 0.1,   # low temp = consistent answers
+            )
+        except Exception as exc:
+            log.error('[Agent] OpenAI error: %s', exc)
+            return _err(user_question, thread_id, f'OpenAI error: {exc}')
+
+        choice = response.choices[0]
+        messages.append(choice.message)
+
+        # ── Done — format and return ───────────────────────────────────────────
+        if choice.finish_reason != 'tool_calls':
+            raw_answer = choice.message.content or ''
+            followups, clean_answer = _parse_followups(raw_answer)
+
+            # Update drill-down state from this answer
+            state = _update_state_from_result(state, last_rows,
+                                              clean_answer, user_question)
+            _save_state(thread_id, state)
+
+            # Save assistant message
+            msg_id = None
+            try:
+                from services.conversation_store import save_message
+                save_message(thread_id=thread_id, role='user',
+                             content=user_question, question=user_question)
+                msg_id = save_message(
+                    thread_id=thread_id, role='assistant',
+                    content=clean_answer, question=user_question,
+                    answer=clean_answer, sql_query=last_sql,
+                    followups=followups,
+                    genie_conv_id=genie_conv_id or '',
+                )
+            except Exception:
+                pass
+
+            return {
+                'conversation_id': thread_id,
+                'message_id':      msg_id,
+                'question':        user_question,
+                'answer':          clean_answer,
+                'sql':             last_sql,
+                'rows':            last_rows,
+                'row_count':       len(last_rows),
+                'followups':       followups,
+                'error':           None,
+            }
+
+        # ── Tool calls — GPT-4o decided to query Genie ─────────────────────────
+        for tc in (choice.message.tool_calls or []):
+            if tc.function.name != 'query_genie':
+                messages.append({
+                    "role": "tool", "tool_call_id": tc.id,
+                    "content": json.dumps({"error": f"Unknown tool: {tc.function.name}"})
+                })
+                continue
+
+            try:
+                args = json.loads(tc.function.arguments)
+            except Exception:
+                args = {}
+
+            q = args.get('question', user_question)
+            q = _enrich_question(q, page_context)
+            log.info('[Agent] turn=%d query_genie: %s', turn+1, q)
+
+            from services.genie_service import ask as genie_ask
+            genie_result = genie_ask(q, genie_conv_id)
+
+            if genie_result.get('conversation_id'):
+                genie_conv_id = genie_result['conversation_id']
+                _genie_conv_ids[thread_id] = genie_conv_id
+
+            if genie_result.get('sql'):
+                last_sql = genie_result['sql']
+            if genie_result.get('rows'):
+                last_rows = genie_result['rows']
+
+            messages.append({
+                "role":         "tool",
+                "tool_call_id": tc.id,
+                "content":      _fmt_genie(genie_result),
+            })
+
+    return _err(user_question, thread_id,
+                f'Agent did not converge after {MAX_TURNS} turns.')
+
+
+# ── [UI_DATA] Handler ─────────────────────────────────────────────────────────
+
+def _handle_ui_data(question: str, page_context: str,
+                    history: list, thread_id: str,
+                    state: DrillState) -> dict:
+    """
+    Handle all right-click / UI data questions.
+    Covers: KPI cards, heatmap tiles, cost ladder rows, table rows.
+
+    Step 1 — GPT-4o answers from UI values immediately (no Genie)
+    Step 2 — For revenue/units/AGP: Genie fetches weekly trend for chart
+    Step 3 — Combine answer + chart + followups
+    """
+    import re as _re
+
+    # ── Detect question type ───────────────────────────────────────────────────
+    q_lower = question.lower()
+
+    is_kpi         = 'clicked:' in q_lower and '| kpi summary:' in q_lower
+    is_heatmap     = 'explain the performance of' in q_lower and 'vs ly)' in q_lower
+    is_cost_ladder = 'full cost ladder analysis' in q_lower
+    is_table_row   = '| row data:' in q_lower
+    is_market_share = 'market share' in q_lower and is_kpi
+
+    # ── Parse entity and clicked value ────────────────────────────────────────
+    entity_match  = _re.search(r'Entity:\s*([^|]+)',   question)
+    clicked_match = _re.search(r'Clicked:\s*([^.]+)',  question)
+    summary_match = _re.search(r'KPI Summary:\s*([^|]+)', question)
+    analysing_match = _re.search(r'Analysing:\s*([^|]+)', question)
+
+    entity   = (entity_match.group(1).strip()   if entity_match   else
+                analysing_match.group(1).strip() if analysing_match else 'this entity')
+    clicked  = clicked_match.group(1).strip() if clicked_match else ''
+    summary  = summary_match.group(1).strip() if summary_match else ''
+
+    # Detect metric from clicked text
+    clicked_lower = clicked.lower()
+    if 'revenue' in clicked_lower or 'sales' in clicked_lower:
+        metric_col = 'NET_AMT';   metric_lbl = 'Revenue'
+    elif 'unit' in clicked_lower:
+        metric_col = 'ITEM_QTY';  metric_lbl = 'Units'
+    elif 'agp' in clicked_lower or 'contribution' in clicked_lower or 'margin' in clicked_lower:
+        metric_col = 'AGP_AMT';   metric_lbl = 'AGP'
+    elif 'market share' in clicked_lower:
+        metric_col = None;        metric_lbl = 'Market Share'
+    else:
+        metric_col = 'NET_AMT';   metric_lbl = 'Revenue'
+
+
+    # ── Build the GPT-4o answer prompt ────────────────────────────────────────
+    COMMON_RULES = """
+CRITICAL RULES — never violate:
+1. Use the EXACT formatted values from the message — never round, truncate or approximate
+   • 43.94% stays 43.94% (NOT 43%)
+   • $1.54M stays $1.54M (NOT $1.5M or $1M)
+   • -0.81 pts stays -0.81 pts (NOT -1 pts)
+2. The value in parentheses IS the YoY change — always reference it
+   • "43.94% (-0.81 pts vs LY)" means current=43.94%, change=-0.81pts
+3. NEVER say "without YoY data" or "data not provided" — everything needed is in the message
+4. NEVER say "I cannot determine" for values explicitly given
+5. Keep answer to 4 bullet points maximum
+6. Do NOT mention Genie, databases, or technical systems
+7. Strip [UI_DATA] prefix — never show it"""
+
+    if is_cost_ladder:
+        prompt = f"""You are a senior retail buying analyst. Analyse this full cost waterfall for a buyer.
+
+{question}
+
+{COMMON_RULES}
+
+COST WATERFALL FRAMEWORK (Vendor List → Dead Net):
+  Vendor List Cost = starting point (what vendor charges)
+  - Transaction Allowances = promotional funding from vendor (deduct from cost)
+  - Buying Allowances = volume/scale rebates
+  - Freight Allowances = logistics cost recovery
+  Dead Net Cost = Vendor List - All Allowances (true cost to the business)
+  COGS = what appears on P&L
+  AGP $ = Revenue - COGS
+  AGP % = AGP $ / Revenue
+  BOG % = Buyer Own Gross % (margin after all store costs)
+
+ANALYSIS TO PERFORM:
+  1. Identify where cost increased vs LY (which line in waterfall changed most)
+  2. Calculate how the change in clicked metric flows through to final margin
+  3. Check if allowances are covering cost increases or if they fell
+  4. Determine if this is a vendor-driven or market-driven cost issue
+
+Answer format:
+• What "{clicked}" means in the cost waterfall and its role in margin
+• Exact CY vs LY values and the % change — is this healthy or concerning?
+• Which part of the waterfall changed most and what it means for dead net margin
+• Then add 3 specific follow-up questions based on the ACTUAL entity and metrics in this data.
+NEVER use generic labels. Reference the specific entity name and metric values shown.
+Format:
+```followups
+["specific question 1 with entity name?","specific question 2 with metric?","specific question 3?"]
+```"""
+
+    elif is_heatmap:
+        prompt = f"""You are a retail analytics expert. Explain this heatmap tile performance.
+
+{question}
+
+{COMMON_RULES}
+
+Answer format:
+• What the metric value means (use EXACT value shown)
+• Whether it is healthy, concerning, or neutral based on the vs LY change
+• What the YoY change implies for the business
+Then add 3 specific follow-up questions referencing the actual entity name and metric values shown.
+NEVER use generic placeholder text.
+Format:
+```followups
+["specific question with actual entity name?","specific metric question?","drill-down question?"]
+```"""
+
+    elif is_table_row:
+        prompt = f"""You are a retail analytics expert. Explain this table row's performance.
+
+{question}
+
+{COMMON_RULES}
+
+Rules:
+- Use the EXACT values from each column — never round or approximate
+- The change/delta values show YoY performance — always reference them
+- You are analysing {entity} — do NOT refer to a different hierarchy level
+
+Answer format:
+• What {entity} performance looks like based on the row data
+• Whether the YoY changes are healthy, concerning, or neutral
+• What the trend implies for the business
+Then add 3 specific follow-up questions referencing the actual entity and metrics shown.
+Format:
+```followups
+["specific question about {entity}?","drill-down question?","trend question?"]
+```"""
+
+
+    
+
+    elif is_market_share:
+        prompt = f"""You are a retail analytics expert. Explain this market share KPI.
+
+{question}
+
+{COMMON_RULES}
+
+Market share specific rules:
+- State the EXACT market share % (e.g. 43.94% — do NOT round to 43%)
+- The pts change in parentheses = gain or loss vs last year
+- Negative pts = losing market share to competitors (concerning)
+- Positive pts = gaining market share (healthy)
+- Market share is the % of total food sales that {entity} holds
+- You are analysing at the {entity} level — do NOT refer to a different hierarchy level
+
+Answer format:
+• {entity} holds [EXACT %] of the food market — explain what this means
+• The [EXACT pts] change vs LY means [gaining/losing] ground — is this concerning?
+• What this trend implies for competitive positioning of {entity}
+• One specific action to protect or grow market share
+
+Then add 3 specific follow-up questions about market share for {entity}.
+Reference the actual % value and pts change shown.
+Format:
+```followups
+["specific question about {entity} market share?","specific question 2?","specific question 3?"]
+```"""
+
+    else:
+        # Generic KPI (revenue, units, AGP, count)
+        prompt = f"""You are a retail analytics expert. Explain this KPI to a retail buyer.
+
+{question}
+
+{COMMON_RULES}
+
+All KPIs currently showing: {summary}
+
+Answer format:
+• State the EXACT metric value and what it means in plain retail language
+• Whether it is healthy, concerning, or neutral — based on the EXACT YoY change shown
+• What the YoY change (in parentheses) implies for the business
+Then add 3 specific follow-up questions based on what you just answered.
+Use the actual entity name ({entity}) and metric ({metric_lbl}) and reference specific numbers.
+NEVER output literal placeholder text.
+
+Example format only — replace with real questions:
+```followups
+["Which departments drove the [actual %] change in {metric_lbl}?","Show weekly {metric_lbl} trend for {entity} over last 26 weeks?","Which categories in {entity} have the worst {metric_lbl} performance?"]
+```"""
+
+    # ── Step 1: Get immediate GPT-4o answer from UI values ────────────────────
+    try:
+        ui_resp = _get_client().chat.completions.create(
+            model=AGENT_MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0,    # deterministic — same KPI = same explanation
+        )
+        raw_answer = ui_resp.choices[0].message.content or ''
+    except Exception as e:
+        raw_answer = f"Error generating explanation: {e}"
+
+    followups, ui_answer = _parse_followups(raw_answer)
+
+    # No Genie call on right-click — answer purely from UI screen values
+    last_sql, last_rows = '', []
+    final_answer = ui_answer
+
+    # ── Save to DB — user + assistant (one save each) ────────────────────────
+    msg_id = None
+    try:
+        from services.conversation_store import save_message
+        save_message(thread_id=thread_id, role='user',
+                     content=question, question=question)
+        msg_id = save_message(
+            thread_id=thread_id, role='assistant',
+            content=final_answer, question=question,
+            answer=final_answer, sql_query=last_sql,
+            followups=followups,
+            genie_conv_id=_genie_conv_ids.get(thread_id, ''),
+        )
+    except Exception:
+        pass
+
+    return {
+        'conversation_id': thread_id,
+        'message_id':      msg_id,
+        'question':        question,
+        'answer':          final_answer,
+        'sql':             last_sql,
+        'rows':            last_rows,
+        'row_count':       len(last_rows),
+        'followups':       followups,
+        'error':           None,
+    }
+
+
+
+
+def _try_answer_from_history(question: str, history: list[dict]) -> str | None:
+    """
+    Check if the question can be answered from conversation history alone.
+    Uses GPT-4o-mini (fast + cheap) to make this decision.
+
+    Returns:
+        str  — the answer if history is sufficient
+        None — if Genie must be called for fresh data
+
+    Conservative rules — returns None (calls Genie) when:
+    - Question asks for new data not in history ("show me last 26 weeks")
+    - Question is vague enough that history might not be reliable
+    - Question asks for a different entity than what history covers
+    - History has no relevant Q&A pairs
+    - Any doubt at all — always prefer Genie over a wrong answer
+    """
+    if not history:
+        return None
+
+    # Build history context — last 6 Q&A pairs
+    hist_text = ''
+    for m in history[-6:]:
+        if m.get('question'):
+            hist_text += f"Q: {m['question']}\n"
+        if m.get('answer'):
+            hist_text += f"A: {m['answer'][:400]}\n\n"
+
+    if not hist_text.strip():
+        return None
+
+    # Steps 5 and 6 of demo story — always answer from GPT reasoning, never Genie
+    q_lower = question.lower()
+    promo_keywords   = ['promo', 'promotion', 'recommend', 'tpr', 'discount', 'offer', 'mechanic', 'multi-buy']
+    project_keywords = ['project', 'projection', 'forecast', 'outlook', 'expect', 'predict', 'next week', 'next 3', 'next 4']
+
+    is_promo_q   = any(k in q_lower for k in promo_keywords)
+    is_project_q = any(k in q_lower for k in project_keywords)
+
+    if is_promo_q or is_project_q:
+        # Build answer from prior context without Genie
+        step_type = 'promo recommendations' if is_promo_q else 'units projection'
+        direct_prompt = f"""You are a retail analytics expert. Answer this question using ONLY
+the conversation history below — do NOT request any database query.
+
+CONVERSATION HISTORY:
+{hist_text}
+
+QUESTION: {question}
+
+{"PROMO RECOMMENDATION RULES:" if is_promo_q else "PROJECTION RULES:"}
+{"- Recommend specific promo mechanics (TPR/multi-buy/BOGOF) with price points and duration" if is_promo_q else "- Show base trend trajectory from data + uplift from recommended promos"}
+{"- Base on AIV, markdown history, units trend from prior answers" if is_promo_q else "- Express as: base units + promo uplift % = projected units range"}
+{"- Be specific per NCRC/item identified in prior answers" if is_promo_q else "- Always caveat with historical elasticity basis"}
+{"- Suggest 3-4 week window, specific price point, expected volume recovery %" if is_promo_q else "- Reference the specific items/NCRCs from prior context"}
+
+Use bullet points per item. Be specific and actionable.
+Then add followups:
+```followups
+["How does the units projection look for these items?","Which other categories show similar unit decline patterns?","What is the markdown coverage for these NCRCs?"]
+```"""
+        try:
+            resp = _get_client().chat.completions.create(
+                model=AGENT_MODEL,
+                messages=[{"role": "user", "content": direct_prompt}],
+                temperature=0.2,
+                max_tokens=800,
+            )
+            answer = (resp.choices[0].message.content or '').strip()
+            if answer:
+                log.info('[Agent] Step 5/6 answered from GPT reasoning — no Genie')
+                return answer
+        except Exception as e:
+            log.warning('[Agent] Step 5/6 GPT answer failed: %s', e)
+            return None
+
+    prompt = f"""You are a decision engine for a retail analytics chatbot.
+
+CONVERSATION HISTORY:
+{hist_text}
+
+NEW QUESTION: {question}
+
+TASK: Decide if the new question can be answered ACCURATELY and COMPLETELY
+from the conversation history above — WITHOUT querying any database.
+
+Answer ONLY with one of these two responses:
+
+1. If history contains the exact answer — respond with:
+ANSWER: [your complete answer using only facts from history]
+
+2. If Genie/database must be called — respond with:
+NEED_GENIE
+
+RULES for choosing NEED_GENIE (be conservative — when in doubt, use NEED_GENIE):
+- New time period requested (e.g. "last 26 weeks" when history has YTD)
+- Different entity requested (e.g. history has Dept 7, user asks about Dept 2)
+- User asks for data not mentioned in history at all
+- Question needs current/fresh data ("what is it now", "latest", "this week")
+- Vague question that could mean multiple things
+- History only partially covers the question
+- Any number, metric or entity not explicitly stated in history
+
+RULES for choosing ANSWER (only if ALL conditions met):
+- The exact metric AND entity AND time period are all in history
+- The specific number is clearly stated in a prior answer
+- E.g. "What was Dept 7's revenue decline?" when history says "Dept 7 declined -8.3% to $1.93M in L52W"
+- E.g. "Which dept had worst decline?" when history already ranked all departments
+
+Do NOT fabricate or estimate any number. If unsure, use NEED_GENIE."""
+
+    try:
+        resp = _get_client().chat.completions.create(
+            model='gpt-4o-mini',
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0,
+            max_tokens=600,
+        )
+        result = (resp.choices[0].message.content or '').strip()
+
+        if result.startswith('NEED_GENIE') or not result.startswith('ANSWER:'):
+            return None
+
+        # Extract the answer
+        answer = result[len('ANSWER:'):].strip()
+        if not answer or len(answer) < 10:
+            return None
+
+        log.info('[Agent] History sufficient — skipping Genie')
+        return answer
+
+    except Exception as e:
+        log.warning('[Agent] History check failed: %s', e)
+        return None  # On any error, fall through to Genie
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _fmt_genie(result: dict) -> str:
+    """Format Genie result for GPT-4o tool message."""
+    if result.get('error'):
+        return json.dumps({"error": result['error'],
+                           "note": "Try rephrasing the query."})
+    parts = []
+    if result.get('answer'):
+        parts.append(f"Genie answer: {result['answer']}")
+    if result.get('sql'):
+        parts.append(f"SQL: {result['sql']}")
+    rows = result.get('rows', [])
+    if rows:
+        parts.append(f"Total rows: {len(rows)}")
+        parts.append(f"Data (first 20 rows):\n{json.dumps(rows[:20], default=str)}")
+    else:
+        parts.append("No data rows returned.")
+    return '\n\n'.join(parts)
+
+
+def _parse_followups(answer: str) -> tuple:
+    match = re.search(r'```followups\s*([\s\S]*?)```', answer, re.IGNORECASE)
+    if not match:
+        return [], answer
+    try:
+        fups = json.loads(match.group(1).strip())
+        clean = answer.replace(match.group(0), '').strip()
+        return fups if isinstance(fups, list) else [], clean
+    except Exception:
+        return [], answer
+
+# ── Question enricher — injects dynamic context before GPT-4o sees it ────────
+
+def _enrich_question(question: str, page_context: str) -> str:
+    """
+    Append hard constraints to the user question so GPT-4o
+    can't misinterpret time windows, scope, or entity focus.
+    Replaces dozens of prompt rules with deterministic code.
+    """
+    enrichments = []
+
+    # 1. Active filter from page context
+    if page_context:
+        fp = re.search(r'Filter Period:\s*([^|]+)', page_context or '')
+        fc = re.search(r'Comparison:\s*([^|]+)', page_context or '')
+        if fp:
+            enrichments.append(f"[DEFAULT TIME WINDOW: {fp.group(1).strip()}]")
+        if fc:
+            enrichments.append(f"[DEFAULT COMPARISON: {fc.group(1).strip()}]")
+
+    # 2. Data boundaries — always inject
+    enrichments.append(
+        "[DATA BOUNDARIES: 2026 has Wk 1-14 (through ~early April). "
+        "2025 has 53 weeks (complete). 2024 has 52 weeks (complete). "
+        "Any comparison involving 2026 MUST cap all years to MAX(FISCAL_WEEK_NBR) of 2026.]"
+    )
+
+    # 3. Entity scope — extract what user actually mentioned
+    # 3. Entity scope — extract what user actually mentioned
+    # Relaxed regex to capture text names instead of just numeric IDs
+    # 3. Entity scope — extract what user actually mentioned
+    # Relaxed regex to capture text names instead of just numeric IDs
+    mentioned = re.findall(
+        r'(?:department|dept|category|cat|class|brand|vendor)\s*of\s*([A-Za-z\s&]+)|(?:department|dept|category|cat|class|brand|vendor)\s*([A-Za-z\s&]+)',
+        question, re.IGNORECASE
+    )
+    # Flatten tuples and clean up strings
+    clean_mentioned = [m[0] or m[1] for m in mentioned if (m[0] or m[1])]
+    if clean_mentioned:
+        enrichments.append(f"[SCOPE: {', '.join(clean_mentioned).strip()} only]")
+
+    if enrichments:
+        return question + "\n\n" + "\n".join(enrichments)
+    return question
+
+def _err(question, session_id, msg: str) -> dict:
+    log.error('[Agent] %s', msg)
+    return {
+        'conversation_id': session_id, 'message_id': None,
+        'question': question, 'answer': '',
+        'sql': '', 'rows': [], 'row_count': 0,
+        'followups': [], 'error': msg,
+    }
+
+
+def clear_session(session_id: str) -> None:
+    _genie_conv_ids.pop(session_id, None)

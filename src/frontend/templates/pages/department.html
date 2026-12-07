@@ -1,0 +1,311 @@
+{% extends "layout/base.html" %}
+{% block title %}{{ dept_name }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/static/js/components/upc3-promo/upc3-promo.css" />
+<script>
+  window.PAGE_PERIOD_LABEL = "{{ period_label }}";
+  window.PAGE_FILTER_CONFIG = { level: 'department', dept_id: '{{ dept_id }}', cat_id: null, time_period: '{{ period }}', comparison: '' };
+
+  window.PAGE_DEPTS = {{ all_depts | tojson }};
+  window.PAGE_CATS = {{ dept_cats | tojson }};
+  window.PAGE_CLASSES = [];
+  window.PAGE_LEVEL = 'department';
+  window.PAGE_DIVISION = "{{ division_name }}";
+  window.DEPT_CAT_ROWS = {{ cat_rows | tojson }};
+</script>
+
+<nav class="breadcrumb">
+  <a href="/division" class="bc-link">{{ division_name }}</a>
+  <span class="bc-sep">&rsaquo;</span>
+  <span class="bc-current">{{ dept_name }}</span>
+</nav>
+
+<div class="page-header">
+  <div>
+    <div class="page-title">{{ dept_name }}</div>
+    <div class="page-sub">Department Performance &middot; {{ period_label }} &middot; vs Prior Year
+      {% if cat_rows and cat_rows[0].max_week_dt %}&middot; Data through week ending {{ cat_rows[0].max_week_dt }}{% endif %}</div>
+  </div>
+  <div class="page-meta" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <select class="btn-outline" id="deptPeriodSel" style="cursor:pointer">
+      <option value="year_to_date"  {% if period=='year_to_date'  %}selected{% endif %}>Year to Date</option>
+      <option value="last_52_weeks" {% if period=='last_52_weeks' %}selected{% endif %}>Last 52 Weeks</option>
+      <option value="last_26_weeks" {% if period=='last_26_weeks' %}selected{% endif %}>Last 26 Weeks</option>
+      <option value="last_12_weeks" {% if period=='last_12_weeks' %}selected{% endif %}>Last 12 Weeks</option>
+    </select>
+    <select class="btn-outline" id="deptCompSel" style="cursor:pointer"></select>
+    <button class="btn-outline" onclick="Dashboard.exportCSV()">&#8595; CSV</button>
+    <button class="btn-outline" id="deptFilterBtn" onclick="UFilter.toggle()"
+      style="display:flex;align-items:center;gap:6px">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+      </svg> Filters
+    </button>
+  </div>
+</div>
+<script>document.addEventListener('DOMContentLoaded',function(){ UFilter.initPageCompSel('deptPeriodSel','deptCompSel'); });</script>
+
+<!-- KPI Cards -->
+<div class="kpi-grid" id="kpiGrid">
+  <div class="kpi-card skeleton" style="min-height:110px"></div>
+  <div class="kpi-card skeleton" style="min-height:110px"></div>
+  <div class="kpi-card skeleton" style="min-height:110px"></div>
+  <div class="kpi-card skeleton" style="min-height:110px"></div>
+  <div class="kpi-card skeleton" style="min-height:110px"></div>
+</div>
+
+<div class="insight-strip" id="departmentHighlights" aria-label="Department performance highlights"></div>
+
+<!-- Charts row -->
+<div class="charts-row charts-two-up">
+
+  <div class="chart-card">
+    <div class="chart-card-title">Category Revenue Share</div>
+    <div class="chart-card-sub">% of department total</div>
+    <div id="chartPie" style="height:200px;display:flex;align-items:center;justify-content:center"></div>
+  </div>
+  <div class="chart-card">
+    <div class="chart-card-title">Top Performers</div>
+    <div class="chart-card-sub">Revenue growth vs LY</div>
+    <div id="chartTop" style="max-height:200px;overflow-y:auto;overflow-x:hidden"></div>
+  </div>
+</div>
+
+<!-- Category Heatmap -->
+<div class="section-card">
+  <div class="section-top">
+    <div>
+      <div class="section-title">{{ dept_name }} &mdash; Category Heatmap</div>
+      <div class="section-sub" id="heatmapSub">Darker = stronger performance &middot; Hover for AI questions &middot;
+        Click to drill into classes</div>
+    </div>
+    <div class="section-controls">
+      <button class="view-btn active" id="btnHeatmap" onclick="Dashboard.setView('heatmap')">Heatmap</button>
+      <button class="view-btn" id="btnTable" onclick="Dashboard.setView('table')">Table</button>
+    </div>
+  </div>
+  <div class="metric-tabs" id="metricTabs"></div>
+  <div class="hm-legend" id="hmLegend">
+    <span class="legend-lbl">Low</span>
+    <div class="legend-scale">
+      <div class="ls b1"></div>
+      <div class="ls b2"></div>
+      <div class="ls b3"></div>
+      <div class="ls b4"></div>
+      <div class="ls b5"></div>
+      <div class="ls b6"></div>
+      <div class="ls b7"></div>
+    </div>
+    <span class="legend-lbl">High</span>
+    <span class="legend-range" id="legendRange"></span>
+  </div>
+  <div class="heatmap-grid" id="heatmapGrid"></div>
+  <div id="tableView" style="display:none">
+    <div class="table-filter-bar" id="tableFilterBar"></div>
+    <div class="tbl-wrap">
+      <table class="data-table">
+        <thead id="tableHead"></thead>
+        <tbody id="tableBody"></tbody>
+        <tfoot id="tableFoot"></tfoot>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Supporting Visuals -->
+<div class="section-card">
+  <div class="section-top">
+    <div>
+      <div class="section-title">Supporting Visuals</div>
+      <div class="section-sub">Click any card for AI-powered analysis</div>
+    </div>
+  </div>
+  <div class="sv-grid">
+    <div class="sv-card" onclick="StoreSales.open({level:'department', deptId:window.currentDeptId})">
+      <div class="sv-card-hdr">
+        <div class="sv-card-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--blue-600)"
+            stroke-width="2.2">
+            <line x1="18" y1="20" x2="18" y2="10" />
+            <line x1="12" y1="20" x2="12" y2="4" />
+            <line x1="6" y1="20" x2="6" y2="14" />
+          </svg></div>
+        <div>
+          <div class="sv-card-title">Store Sales Details</div>
+          <div class="sv-card-sub">Revenue &middot; Units &middot; AGP by Store</div>
+        </div>
+      </div>
+      <div class="sv-card-inner">
+        <div class="sv-card-inner-title">View Stores</div>
+        <div class="sv-card-inner-sub">Category-level &middot; CY vs LY</div>
+      </div>
+    </div>
+    <div class="sv-card" onclick="WeeklyTrends.open({level:'department', deptId:window.currentDeptId, period:window.currentPeriod})">
+      <div class="sv-card-hdr">
+        <div class="sv-card-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--blue-600)"
+            stroke-width="2.2">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+          </svg></div>
+        <div>
+          <div class="sv-card-title">Weekly Category Trends</div>
+          <div class="sv-card-sub">Sales &middot; Units &middot; AGP by Week</div>
+        </div>
+      </div>
+      <div class="sv-card-empty">Click to view weekly trends</div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script src="/static/js/components/upc3-promo/upc3-promo.js"></script>
+<script>
+  /* PAGE: department | BUILD: v1774377988 */
+  (function () {
+    var catRows = {{ cat_rows| tojson
+  }};
+  var classRowsForDept = {{ top_cat_classes| tojson }};
+  var topCatId = "{{ top_cat_id }}";
+  window.classRowsForDept = classRowsForDept;;
+  var deptId = "{{ dept_id }}";
+  window.currentDeptId = deptId;
+  var deptName = "{{ dept_name }}";
+  var period = "{{ period }}";
+  window.currentPeriod = period;
+  {% raw %}
+
+  KPI.renderFromRows('kpiGrid', catRows, deptName, { includeMarketShare: true });
+  if (window.InsightSummary) InsightSummary.render('departmentHighlights', catRows, { nameKey: 'Category' });
+
+  /* SVG Charts */
+  (function () {
+    if (!catRows.length) return;
+    var sorted = catRows.slice().sort(function (a, b) { return (parseFloat(b.SALES_P2) || 0) - (parseFloat(a.SALES_P2) || 0); });
+    var maxRev = parseFloat(sorted[0] && sorted[0].SALES_P2) || 1;
+
+    /* Revenue CY vs LY */
+    var revEl = document.getElementById('chartRevBar');
+    if (revEl) {
+      setTimeout(function () {
+        var pw = revEl.offsetWidth || 280, lw = 68, tw = pw - lw - 50, bh = 11, lyh = 8, gap = 3;
+        var items = sorted.slice(0, 5);
+        var svgH = items.length * (bh * 2 + gap + 2) + 24;
+        var s = '<svg width="100%" height="' + svgH + '" viewBox="0 0 ' + pw + ' ' + svgH + '" xmlns="http://www.w3.org/2000/svg">';
+        s += '<defs><linearGradient id="cg" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#2563eb"/><stop offset="100%" stop-color="#60a5fa"/></linearGradient></defs>';
+        items.forEach(function (r, i) {
+          var catId = String(r.CATEGORY_ID || '').trim();
+          var rawCat = (r.Category || '').toString().replace(/^\d+\s*[-–—]\s*/, '').trim();
+          var nm = catId ? 'Cat ' + catId : (rawCat.slice(0, 9) || 'Cat ' + (i + 1));
+          var cy = parseFloat(r.SALES_P2) || 0, ly = parseFloat(r.SALES_P1) || 0;
+          var cyw = Math.max(2, Math.round(cy / maxRev * tw)), lyw = Math.max(2, Math.round(ly / maxRev * tw));
+          var y = i * (bh * 2 + gap + 2), chg = ly > 0 ? ((cy - ly) / ly * 100) : 0;
+          var y = i * (bh * 2 + gap + 2);
+          var tipC = ' data-tooltip="' + rawCat.replace(/"/g, '&quot;') + '"';
+          s += '<text x="0" y="' + (y + 9) + '" font-size="9" font-weight="700" fill="#374151" font-family="DM Sans,sans-serif"' + tipC + '>' + (catId ? 'Cat ' + catId : rawCat.slice(0, 6)) + '</text>';
+          s += '<text x="0" y="' + (y + 18) + '" font-size="8" fill="#94a3b8" font-family="DM Sans,sans-serif"' + tipC + '>' + rawCat.slice(0, 10) + '</text>';
+          s += '<rect x="' + lw + '" y="' + y + '" width="' + tw + '" height="' + bh + '" fill="#f1f5f9" rx="2"/>';
+          s += '<rect x="' + lw + '" y="' + y + '" width="' + cyw + '" height="' + bh + '" fill="url(#cg)" rx="2" style="transform-box:fill-box;transform-origin:0 50%;animation:svgBarSlide .6s cubic-bezier(0.22,1,0.36,1) '+(i*70)+'ms both"/>';
+          s += '<rect x="' + lw + '" y="' + (y + bh + 2) + '" width="' + tw + '" height="' + (bh - 4) + '" fill="#f1f5f9" rx="2"/>';
+          s += '<rect x="' + lw + '" y="' + (y + bh + 2) + '" width="' + lyw + '" height="' + (bh - 4) + '" fill="#e2e8f0" rx="2" style="transform-box:fill-box;transform-origin:0 50%;animation:svgBarSlide .6s cubic-bezier(0.22,1,0.36,1) '+(i*70+120)+'ms both"/>';
+          var cc = chg >= 0 ? '#16a34a' : '#dc2626';
+          s += '<text x="' + (lw + Math.max(cyw, lyw) + 5) + '" y="' + (y + bh - 2) + '" font-size="9" fill="' + cc + '" font-family="DM Sans,sans-serif">' + (chg >= 0 ? '+' : '') + chg.toFixed(1) + '%</text>';
+        });
+        s += '<rect x="' + lw + '" y="' + (svgH - 10) + '" width="9" height="7" fill="url(#cg)" rx="1"/>';
+        s += '<text x="' + (lw + 12) + '" y="' + (svgH - 4) + '" font-size="8.5" fill="#94a3b8" font-family="DM Sans,sans-serif">This Year</text>';
+        s += '<rect x="' + (lw + 60) + '" y="' + (svgH - 10) + '" width="9" height="7" fill="#e2e8f0" rx="1"/>';
+        s += '<text x="' + (lw + 72) + '" y="' + (svgH - 4) + '" font-size="8.5" fill="#94a3b8" font-family="DM Sans,sans-serif">Last Year</text>';
+        s += '</svg>';
+        revEl.innerHTML = s;
+      }, 50);
+    }
+
+    /* Donut — revenue share */
+    var pieEl = document.getElementById('chartPie');
+    if (pieEl) {
+      var top6 = sorted.slice(0, 6);
+      var totalRev = top6.reduce(function (s, r) { return s + (parseFloat(r.SALES_P2) || 0); }, 0) || 1;
+      var colors = ['#2563eb', '#3b82f6', '#60a5fa', '#93c5fd', '#1d4ed8', '#bfdbfe'];
+      var cx = 78, cy2 = 90, r = 60, ir = 35;
+      var s2 = '<svg width="330" height="185" viewBox="0 0 330 185" xmlns="http://www.w3.org/2000/svg">';
+      var angle = -Math.PI / 2;
+      top6.forEach(function (d, i) {
+        var v = parseFloat(d.SALES_P2) || 0;
+        var sweep = v / totalRev * 2 * Math.PI;
+        var x1 = cx + r * Math.cos(angle), y1 = cy2 + r * Math.sin(angle);
+        var x2 = cx + r * Math.cos(angle + sweep), y2 = cy2 + r * Math.sin(angle + sweep);
+        var xi = cx + ir * Math.cos(angle), yi = cy2 + ir * Math.sin(angle);
+        var xi2 = cx + ir * Math.cos(angle + sweep), yi2 = cy2 + ir * Math.sin(angle + sweep);
+        var lg = sweep > Math.PI ? 1 : 0;
+        s2 += '<path d="M' + xi + ' ' + yi + ' L' + x1 + ' ' + y1 + ' A' + r + ' ' + r + ' 0 ' + lg + ' 1 ' + x2 + ' ' + y2 + ' L' + xi2 + ' ' + yi2 + ' A' + ir + ' ' + ir + ' 0 ' + lg + ' 0 ' + xi + ' ' + yi + 'Z" fill="' + colors[i] + '" stroke="#fff" stroke-width="1.5" style="transform-origin:'+cx+'px '+cy2+'px;animation:pieSliceIn .45s cubic-bezier(0.22,1,0.36,1) '+(i*60)+'ms both"/>';
+        angle += sweep;
+      });
+      s2 += '<text x="' + cx + '" y="' + (cy2 - 5) + '" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a" font-family="DM Sans,sans-serif">' + top6.length + '</text>';
+      s2 += '<text x="' + cx + '" y="' + (cy2 + 9) + '" text-anchor="middle" font-size="9" fill="#94a3b8" font-family="DM Sans,sans-serif">Categories</text>';
+      var lx = 158, ly2 = 12;
+      top6.forEach(function (d, i) {
+        var fullNm = (d.Category || 'Cat ' + d.CATEGORY_ID).toString().replace(/^\d+\s*[-–—]\s*/, '').trim();
+        var nm = fullNm.slice(0, 14);
+        var pct = (parseFloat(d.SALES_P2) || 0) / totalRev * 100;
+        var shortNm = nm.slice(0, 10) + (nm.length > 10 ? '...' : '');
+        var tipPie = fullNm.length > 10 ? ' data-tooltip="' + fullNm.replace(/"/g, '&quot;') + '"' : '';
+        s2 += '<rect x="' + lx + '" y="' + (ly2 + i * 26) + '" width="8" height="8" rx="2" fill="' + colors[i] + '"' + tipPie + '/>';
+        s2 += '<text x="' + (lx + 12) + '" y="' + (ly2 + i * 26 + 8) + '" font-size="9.5" fill="#334155" font-family="DM Sans,sans-serif"' + tipPie + '>' + shortNm + '</text>';
+        s2 += '<text x="324" y="' + (ly2 + i * 26 + 8) + '" text-anchor="end" font-size="9.5" font-weight="600" fill="#0f172a" font-family="DM Sans,sans-serif"' + tipPie + '>' + pct.toFixed(1) + '%</text>';
+      });
+      s2 += '</svg>';
+      pieEl.innerHTML = s2;
+    }
+
+    /* Top performers by growth */
+    var topEl = document.getElementById('chartTop');
+    if (topEl) {
+      setTimeout(function () {
+        var withChg = catRows.map(function (r) {
+          var cy = parseFloat(r.SALES_P2) || 0, ly = parseFloat(r.SALES_P1) || 0;
+          var chg = ly > 0 ? ((cy - ly) / ly * 100) : 0;
+          var fn = (r.Category || 'Cat ' + r.CATEGORY_ID).toString().replace(/^\d+\s*[-–—]\s*/, '').trim();
+          return { name: fn.slice(0, 10), fullName: fn, chg: chg, cy: cy };
+        }).filter(function (d) { return d.cy > 0; }).sort(function (a, b) { return b.chg - a.chg; }).slice(0, 8);
+        var maxChg = Math.max.apply(null, withChg.map(function (d) { return Math.abs(d.chg); }));
+        var pw2 = topEl.offsetWidth || 280, lw2 = 60, tw2 = pw2 - lw2 - 52, bh2 = 14, gap2 = 9;
+        var svgH2 = withChg.length * (bh2 + gap2) + 16;
+        var s3 = '<svg width="100%" height="' + svgH2 + '" viewBox="0 0 ' + pw2 + ' ' + svgH2 + '" xmlns="http://www.w3.org/2000/svg">';
+        withChg.forEach(function (d, i) {
+          var y = i * (bh2 + gap2);
+          var w = maxChg > 0 ? Math.max(2, Math.round(Math.abs(d.chg) / maxChg * tw2)) : 2;
+          var col = d.chg >= 0 ? '#16a34a' : '#dc2626';
+          var tipG3 = d.fullName && d.fullName.length > 10 ? ' data-tooltip="' + d.fullName.replace(/"/g, '&quot;') + '"' : '';
+          s3 += '<text x="0" y="' + (y + bh2 - 2) + '" font-size="9.5" fill="#64748b" font-family="DM Sans,sans-serif"' + tipG3 + '>' + d.name + '</text>';
+          s3 += '<rect x="' + lw2 + '" y="' + y + '" width="' + tw2 + '" height="' + bh2 + '" fill="#f8fafc" rx="2"/>';
+          s3 += '<rect x="' + lw2 + '" y="' + y + '" width="' + w + '" height="' + bh2 + '" fill="' + col + '" rx="2" opacity="0.85" style="transform-box:fill-box;transform-origin:0 50%;animation:svgBarSlide .5s cubic-bezier(0.22,1,0.36,1) '+(i*60)+'ms both"/>';
+          s3 += '<text x="' + (lw2 + w + 4) + '" y="' + (y + bh2 - 2) + '" font-size="9.5" fill="' + col + '" font-weight="600" font-family="DM Sans,sans-serif">' + (d.chg >= 0 ? '+' : '') + d.chg.toFixed(1) + '%</text>';
+        });
+        s3 += '</svg>';
+        topEl.innerHTML = s3;
+      }, 50);
+    }
+  })();
+
+  Dashboard.init({
+    level: 'department', rows: catRows, nameField: 'Category', idField: 'CATEGORY_ID',
+    period: period, deptId: deptId, deptName: deptName,
+    navUrl: '/category-overview?cat='
+  });
+
+  if (window.Upc3Promo) {
+    Upc3Promo.mountDepartmentBadge({
+      catRows: catRows,
+      deptId: deptId,
+      deptName: deptName,
+      divisionName: window.PAGE_DIVISION || deptName,
+      period: period
+    });
+  }
+
+  chatbot.setContext('You are analysing ' + deptName + ' (Dept ' + deptId + '). Period: ' + period + '. ' +
+    catRows.length + ' categories. Revenue: ' + KPI.fmtINR(KPI.sum(catRows, 'SALES_P2')) +
+    '. Avg AGP: ' + KPI.fmtPct(KPI.avg(catRows, 'AGP_PCT_P2')) + '.');
+
+}) ();
+  {% endraw %}
+</script>
+{% endblock %}

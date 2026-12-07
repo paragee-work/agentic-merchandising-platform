@@ -1,0 +1,13 @@
+.env
+**/.env
+.venv/
+**/.venv/
+__pycache__/
+*.pyc
+chat_history.db*
+.dashboard_cache.pkl
+**/certs/
+*.pfx
+*.pem
+*.key
+.vscode/

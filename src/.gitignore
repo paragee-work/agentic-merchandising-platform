@@ -1,0 +1,11 @@
+data/
+*.csv
+.env
+*.xlsx
+__pycache__/
+claude.md
+readme.md
+
+
+temp/*
+scripts/*

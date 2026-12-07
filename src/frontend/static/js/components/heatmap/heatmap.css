@@ -1,0 +1,129 @@
+/* heatmap.css — self-contained heatmap component */
+.heatmap-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(155px,1fr));
+  gap:10px;
+  margin-top:8px;
+}
+.hm-cell{
+  border-radius:9px;padding:12px 14px 10px;cursor:pointer;
+  transition:transform .15s ease,box-shadow .15s ease,opacity .15s ease;
+  border:1px solid rgba(0,0,0,.06);
+  position:relative;overflow:hidden; /* needed for ripple clip + z-index */
+}
+
+/* Click ripple */
+.hm-ripple {
+  position:absolute;border-radius:50%;pointer-events:none;
+  background:rgba(255,255,255,.38);transform:scale(0);
+  animation:hmRipple .55s ease-out forwards;
+}
+.hm-cell:hover{transform:translateY(-2px);box-shadow:0 8px 24px rgba(0,0,0,.12);z-index:2;}
+.hm-cell:active{transform:translateY(0);box-shadow:none;}
+.hm-name{font-size:10.5px;font-weight:700;margin-bottom:1px;text-transform:uppercase;letter-spacing:.03em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hm-id{font-size:9.5px;margin-bottom:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hm-val{font-size:18px;font-weight:700;line-height:1}
+.hm-ly{font-size:10px;font-weight:500;margin-top:3px;opacity:.8}
+.hm-delta{font-size:10.5px;font-weight:600;margin-top:2px}
+.hm-nav-btn{
+  display:inline-flex;align-items:center;gap:4px;margin-top:10px;
+  padding:5px 12px;background:rgba(255,255,255,.18);
+  border:1.5px solid rgba(255,255,255,.35);border-radius:6px;
+  font-size:11px;font-weight:700;font-family:inherit;cursor:pointer;color:#fff;
+  transition:background .15s;
+}
+.hm-nav-btn:hover{background:rgba(255,255,255,.32)}
+
+/* Loading state */
+.hm-loading{
+  display:flex;align-items:center;justify-content:center;
+  padding:40px;gap:10px;color:var(--gray-400);font-size:13px;
+}
+.hm-spinner{
+  width:16px;height:16px;border:2px solid var(--gray-200);
+  border-top-color:var(--blue-500);border-radius:50%;
+  animation:spin .7s linear infinite;flex-shrink:0;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* Skeleton tile */
+.hm-cell.loading {
+  background: linear-gradient(90deg, #f0f4f8 25%, #e2e8f0 50%, #f0f4f8 75%) !important;
+  background-size: 200% 100% !important;
+  animation: shimmer 1.4s infinite;
+  pointer-events: none;
+  min-height: 88px;
+  border-color: transparent !important;
+}
+
+/* Empty state */
+.hm-empty {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 52px 20px;
+  color: var(--gray-400);
+  font-size: 13px;
+  text-align: center;
+}
+.hm-empty svg { opacity: .35; margin-bottom: 4px; }
+.hm-empty-btn {
+  margin-top: 4px;
+  padding: 7px 18px;
+  border-radius: 7px;
+  border: 1px solid var(--gray-200);
+  background: #fff;
+  color: var(--gray-600);
+  font-size: 12px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all .15s;
+}
+.hm-empty-btn:hover { background: var(--gray-50); border-color: var(--gray-300); }
+
+/* ── HOVER TOOLTIP ── */
+.hm-tooltip {
+  display: none;
+  position: fixed;
+  z-index: 9000;
+  background: #fff;
+  border: 1px solid var(--gray-200);
+  border-radius: 10px;
+  box-shadow: 0 8px 30px rgba(0,0,0,.15);
+  padding: 10px 12px;
+  width: 260px;
+  pointer-events: all;
+}
+.hm-tooltip-title {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--gray-400);
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  margin-bottom: 7px;
+}
+.hm-tooltip-btn {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  margin-bottom: 5px;
+  background: var(--blue-50);
+  border: 1px solid var(--blue-200);
+  border-radius: 7px;
+  font-size: 11.5px;
+  color: var(--blue-700);
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  line-height: 1.4;
+  transition: background .12s, border-color .12s;
+}
+.hm-tooltip-btn:last-child { margin-bottom: 0; }
+.hm-tooltip-btn:hover {
+  background: var(--blue-100);
+  border-color: var(--blue-400);
+}

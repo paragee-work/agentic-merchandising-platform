@@ -1,0 +1,134 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Retail Analytics Dashboard API",
+    "version": "1.0.0",
+    "description": "Molson Coors x Box AI — Merchandising Intelligence Platform"
+  },
+  "servers": [{ "url": "http://localhost:5000" }],
+  "paths": {
+    "/api/genie": {
+      "post": {
+        "summary": "Ask AI Agent (OpenAI + Genie)",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "question": { "type": "string", "example": "Which department had the highest revenue?" },
+                  "conversation_id": { "type": "string", "nullable": true }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Agent response with answer, sql, rows" } }
+      }
+    },
+    "/api/chat": {
+      "post": {
+        "summary": "OpenAI direct chat (contextual analysis)",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "message": { "type": "string" },
+                  "context": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "AI reply" } }
+      }
+    },
+    "/api/connection-test": {
+      "get": {
+        "summary": "Test Databricks connection",
+        "responses": { "200": { "description": "Connection status" } }
+      }
+    },
+    "/api/debug/tables": {
+      "get": {
+        "summary": "Show all Unity Catalog table columns",
+        "responses": { "200": { "description": "Table structure" } }
+      }
+    },
+    "/api/debug/dept": {
+      "get": {
+        "summary": "Debug department heatmap data",
+        "responses": { "200": { "description": "Raw + flattened rows" } }
+      }
+    },
+    "/api/debug/vendor": {
+      "get": {
+        "summary": "Debug vendor fiscal data",
+        "responses": { "200": { "description": "Vendor rows" } }
+      }
+    },
+    "/api/debug/store": {
+      "get": {
+        "summary": "Debug store sales data",
+        "responses": { "200": { "description": "Store rows" } }
+      }
+    },
+    "/api/filter-data/division": {
+      "post": {
+        "summary": "Get division heatmap rows",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "time_period": { "type": "string", "example": "year_to_date" },
+                  "dept_id": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Heatmap rows" } }
+      }
+    },
+    "/api/filter-data/vendor": {
+      "post": {
+        "summary": "Get vendor data",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "time_period": { "type": "string", "example": "last_52_weeks" },
+                  "dept_id": { "type": "string" },
+                  "limit": { "type": "integer", "example": 500 }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "Vendor rows" } }
+      }
+    },
+    "/api/vendor/detail": {
+      "get": {
+        "summary": "Get vendor detail panel data",
+        "parameters": [
+          { "name": "vendor", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "period", "in": "query", "schema": { "type": "string", "example": "year_to_date" } }
+        ],
+        "responses": { "200": { "description": "Vendor metrics + NCRC rows" } }
+      }
+    },
+    "/api/clear": {
+      "post": {
+        "summary": "Clear AI conversation history",
+        "responses": { "200": { "description": "Cleared" } }
+      }
+    }
+  }
+}

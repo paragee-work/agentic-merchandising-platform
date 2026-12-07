@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <title>Sign In — Agentic Merchandising Platform</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/variables.css" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'DM Sans', sans-serif;
+      background: var(--gray-50);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .login-card {
+      width: 100%;
+      max-width: 360px;
+      background: #fff;
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-md);
+      padding: 32px 28px;
+    }
+    .login-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 22px;
+    }
+    .login-brand svg { color: var(--blue-600); }
+    .login-brand span {
+      font-weight: 700;
+      font-size: 14.5px;
+      color: var(--gray-900);
+    }
+    .login-title {
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--gray-900);
+      margin: 0 0 4px;
+    }
+    .login-sub {
+      font-size: 12.5px;
+      color: var(--gray-500);
+      margin: 0 0 22px;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--gray-700);
+      margin-bottom: 6px;
+    }
+    input[type="text"], input[type="password"] {
+      width: 100%;
+      padding: 9px 11px;
+      font-size: 13.5px;
+      font-family: inherit;
+      border: 1px solid var(--gray-300);
+      border-radius: var(--radius-sm);
+      margin-bottom: 16px;
+      outline: none;
+    }
+    input[type="text"]:focus, input[type="password"]:focus {
+      border-color: var(--blue-500);
+      box-shadow: 0 0 0 3px var(--blue-100);
+    }
+    .login-btn {
+      width: 100%;
+      padding: 10px;
+      font-size: 13.5px;
+      font-weight: 600;
+      font-family: inherit;
+      color: #fff;
+      background: var(--blue-600);
+      border: none;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+    }
+    .login-btn:hover { background: var(--blue-700); }
+    .login-error {
+      background: var(--red-50);
+      color: var(--red);
+      font-size: 12.5px;
+      padding: 9px 11px;
+      border-radius: var(--radius-sm);
+      margin-bottom: 16px;
+    }
+  </style>
+</head>
+<body>
+  <div class="login-card">
+    <div class="login-brand">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+      </svg>
+      <span>Agentic Merchandising Platform</span>
+    </div>
+    <h1 class="login-title">Sign in</h1>
+    <p class="login-sub">Access is restricted to approved users.</p>
+
+    {% if error %}
+      <div class="login-error">{{ error }}</div>
+    {% endif %}
+
+    <form method="POST" action="{{ url_for('dashboard.login', next=request.args.get('next')) }}">
+      <label for="user_id">User ID</label>
+      <input type="text" id="user_id" name="user_id" placeholder="e.g. Abhishek Kumar" required autofocus autocomplete="username" />
+
+      <label for="password">Password</label>
+      <input type="password" id="password" name="password" required autocomplete="current-password" />
+
+      <button type="submit" class="login-btn">Sign In</button>
+    </form>
+  </div>
+</body>
+</html>

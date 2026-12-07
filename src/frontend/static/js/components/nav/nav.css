@@ -1,0 +1,16 @@
+/* nav.css */
+.app-header{position:sticky;top:0;z-index:200;background:#fff;border-bottom:1px solid var(--gray-200);box-shadow:0 1px 4px rgba(0,0,0,.06)}
+.app-header-inner{max-width:1600px;margin:0 auto;padding:0 24px;height:52px;display:flex;align-items:center;gap:0}
+.app-brand{display:flex;align-items:center;gap:10px;flex-shrink:0;margin-right:16px}
+.app-brand-icon{width:30px;height:30px;border-radius:8px;background:var(--blue-600);display:flex;align-items:center;justify-content:center;color:#fff}
+.app-brand-text{display:flex;flex-direction:column;line-height:1.2}
+.app-brand-name{font-size:12.5px;font-weight:700;color:var(--gray-900);white-space:nowrap}
+.app-brand-sub{font-size:10.5px;color:var(--gray-400)}
+.app-nav{display:flex;align-items:stretch;flex:1;height:52px}
+.nav-tab{display:flex;align-items:center;gap:7px;padding:0 18px;height:100%;font-size:13px;font-weight:500;color:var(--gray-500);text-decoration:none;border-bottom:2px solid transparent;transition:color .15s,border-color .15s}
+.nav-tab:hover{color:var(--gray-800)}
+.nav-tab.active{color:var(--blue-600);border-bottom-color:var(--blue-600);font-weight:600}
+.app-header-right{display:flex;align-items:center;gap:8px;margin-left:auto}
+.period-badge{display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;background:var(--blue-50);border:1px solid var(--blue-200);font-size:11px;font-weight:600;color:var(--blue-700)}
+.hdr-icon-btn{width:30px;height:30px;border-radius:7px;border:1px solid var(--gray-200);background:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;color:var(--gray-500);transition:all .12s;font-family:inherit}
+.hdr-icon-btn:hover{background:var(--gray-100);color:var(--gray-800)}

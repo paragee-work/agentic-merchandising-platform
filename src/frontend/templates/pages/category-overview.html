@@ -1,0 +1,487 @@
+{% extends "layout/base.html" %}
+{% block title %}Category Overview{% endblock %}
+
+{% block content %}
+<script>
+  window.PAGE_PERIOD_LABEL = {{ period_label | tojson }};
+  window.PAGE_FILTER_CONFIG = {
+    level: 'category-overview',
+    dept_id: {{ (dept_id if dept_id else "") | tojson }},
+    cat_id:  {{ (cat_id  if cat_id  else "") | tojson }},
+    time_period: {{ period | tojson }},
+    comparison: ''
+  };
+
+  window.PAGE_DEPTS   = {{ all_depts | tojson }};
+  window.PAGE_CATS    = {{ all_cats | tojson }};
+  window.PAGE_CLASSES = {{ class_rows | tojson }};
+  window.PAGE_LEVEL   = 'category-overview';
+  window.PAGE_DIVISION = {{ division_name | tojson }};
+
+  /* dept → [{id,name}] mapping — only combos that have real data */
+  window.DEPT_CATS_MAP = {{ dept_cats_map | tojson }};
+</script>
+
+<!-- ── Breadcrumb ── -->
+<nav class="breadcrumb">
+  <a href="/division" class="bc-link">{{ division_name }}</a>
+  <span class="bc-sep">&rsaquo;</span>
+
+  {% if dept_id and dept_name %}
+  <a href="/department?id={{ dept_id }}" class="bc-link">{{ dept_name }}</a>
+  <span class="bc-sep">&rsaquo;</span>
+  {% endif %}
+
+  <span class="bc-current">
+    {% if cat_id and cat_name %}
+      {{ cat_name }}
+    {% else %}
+      Category Overview
+    {% endif %}
+  </span>
+</nav>
+
+<!-- ── Page Header ── -->
+<div class="page-header">
+  <div>
+    <div class="page-title">Category Performance Overview</div>
+    <div class="page-sub">
+      {{ division_name }}
+      {% if dept_name %} &middot; {{ dept_name }}{% endif %}
+      {% if cat_name %}  &middot; {{ cat_name }}{% endif %}
+      &middot; {{ period_label }} &middot; Week ending {{ max_week }}
+    </div>
+  </div>
+
+  <div class="page-meta" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <select class="btn-outline" id="coPeriodSel" style="cursor:pointer">
+      <option value="year_to_date"  {% if period=='year_to_date'  %}selected{% endif %}>Year to Date</option>
+      <option value="last_52_weeks" {% if period=='last_52_weeks' %}selected{% endif %}>Last 52 Weeks</option>
+      <option value="last_26_weeks" {% if period=='last_26_weeks' %}selected{% endif %}>Last 26 Weeks</option>
+      <option value="last_12_weeks" {% if period=='last_12_weeks' %}selected{% endif %}>Last 12 Weeks</option>
+    </select>
+
+    <select class="btn-outline" id="coCompSel" style="cursor:pointer"></select>
+
+    <button class="btn-outline" onclick="Dashboard.exportCSV()">&#8595; CSV</button>
+
+    <button class="btn-outline" id="coFilterBtn" onclick="UFilter.toggle()"
+      style="display:flex;align-items:center;gap:6px">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+      </svg>
+      Filters
+    </button>
+  </div>
+</div>
+
+<script>
+  document.addEventListener('DOMContentLoaded', function () {
+    if (window.UFilter && typeof UFilter.initPageCompSel === 'function') {
+      UFilter.initPageCompSel('coPeriodSel', 'coCompSel');
+    }
+  });
+</script>
+
+<!-- ── KPI Cards ── -->
+<div class="kpi-grid" id="kpiGrid">
+  <div class="kpi-card skeleton" style="min-height:110px"></div>
+  <div class="kpi-card skeleton" style="min-height:110px"></div>
+  <div class="kpi-card skeleton" style="min-height:110px"></div>
+  <div class="kpi-card skeleton" style="min-height:110px"></div>
+  <div class="kpi-card skeleton" style="min-height:110px"></div>
+</div>
+
+<div class="insight-strip" id="categoryHighlights" aria-label="Category performance highlights"></div>
+
+<!-- ── Class Revenue Charts ── -->
+<div class="charts-row">
+  <div class="chart-card" style="grid-column:span 2">
+    <div class="chart-card-title" id="revChartTitle">Class Revenue Performance</div>
+    <div class="chart-card-sub" id="revChartSub">Revenue CY vs LY &middot; Top items by sales</div>
+    <div id="chartRevBar" style="max-height:220px;overflow-y:auto;overflow-x:hidden"></div>
+  </div>
+
+  <div class="chart-card">
+    <div class="chart-card-title" id="growthChartTitle">Growth % vs LY</div>
+    <div class="chart-card-sub">Sales % change vs prior year</div>
+    <div id="chartGrowthBar" style="max-height:220px;overflow-y:auto;overflow-x:hidden"></div>
+  </div>
+</div>
+
+<!-- ── Class Heatmap + Table ── -->
+<div class="section-card">
+  <div class="section-top">
+    <div>
+      <div class="section-title" id="heatmapTitle">Class Performance Heatmap</div>
+      <div class="section-sub" id="heatmapSub">
+        Darker = stronger performance &middot; Click tile to drill into details
+      </div>
+    </div>
+
+    <div class="section-controls">
+      <button class="view-btn active" id="btnHeatmap"
+        onclick="Dashboard.setView('heatmap')">&#9646; Heatmap</button>
+      <button class="view-btn" id="btnTable"
+        onclick="Dashboard.setView('table')">&#9776; Table</button>
+    </div>
+  </div>
+
+  <div class="metric-tabs" id="metricTabs"></div>
+
+  <div class="hm-legend" id="hmLegend">
+    <span class="legend-lbl">Low</span>
+    <div class="legend-scale">
+      <div class="ls b1"></div>
+      <div class="ls b2"></div>
+      <div class="ls b3"></div>
+      <div class="ls b4"></div>
+      <div class="ls b5"></div>
+      <div class="ls b6"></div>
+      <div class="ls b7"></div>
+    </div>
+    <span class="legend-lbl">High</span>
+    <span class="legend-range" id="legendRange"></span>
+  </div>
+
+  <div class="heatmap-grid" id="heatmapGrid"></div>
+
+  <div id="tableView" style="display:none">
+    <div class="table-filter-bar" id="tableFilterBar"></div>
+    <div class="tbl-wrap">
+      <table class="data-table">
+        <thead id="tableHead"></thead>
+        <tbody id="tableBody"></tbody>
+        <tfoot id="tableFoot"></tfoot>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- ── Supporting Visuals ── -->
+<div class="section-card">
+  <div class="section-top">
+    <div>
+      <div class="section-title">Supporting Visuals</div>
+      <div class="section-sub">Click any card to get AI-powered analysis</div>
+    </div>
+  </div>
+
+  <div class="sv-grid">
+    <div class="sv-card"
+      onclick="StoreSales.open({level:'category', deptId:window._coDeptId, catId:window._coCatId, period:window._coPeriod})">
+      <div class="sv-card-hdr">
+        <div class="sv-card-icon">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+            stroke="var(--blue-600)" stroke-width="2.2">
+            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            <polyline points="9 22 9 12 15 12 15 22" />
+          </svg>
+        </div>
+        <div>
+          <div class="sv-card-title">Category Store Sales Details</div>
+          <div class="sv-card-sub">Revenue &middot; Units &middot; AGP by Store</div>
+        </div>
+      </div>
+      <div class="sv-card-inner">
+        <div class="sv-card-inner-title">View All Stores</div>
+        <div class="sv-card-inner-sub">Store Range &middot; Category &middot; Region &middot; Time Period</div>
+      </div>
+    </div>
+
+    <div class="sv-card"
+      onclick="WeeklyTrends.open({level:'category', deptId:window._coDeptId, catId:window._coCatId, period:window._coPeriod})">
+      <div class="sv-card-hdr">
+        <div class="sv-card-icon">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+            stroke="var(--blue-600)" stroke-width="2.2">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+          </svg>
+        </div>
+        <div>
+          <div class="sv-card-title">Weekly Category Analysis Trend</div>
+          <div class="sv-card-sub">W1–W52 &middot; CY vs LY &middot; All Classes</div>
+        </div>
+      </div>
+      <div class="sv-card-empty">Click to view weekly class trends</div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+(function () {
+  var catRows    = {{ rows | tojson }};
+  var classRows  = {{ class_rows | tojson }};
+  var divName    = {{ division_name | tojson }};
+  var period     = {{ period | tojson }};
+  var deptFilter = {{ dept_filter | tojson }};
+  var catFilter  = {{ cat_filter | tojson }};
+  var deptName   = {{ dept_name | tojson }};
+  var catName    = {{ cat_name | tojson }};
+
+  window._coDeptId = deptFilter;
+  window._coCatId  = catFilter;
+  window._coPeriod = period;
+
+  window.currentDeptId = deptFilter;
+  window.currentCatId  = catFilter;
+  window.currentPeriod = period;
+
+  var noDataMsg = '<div style="padding:32px;text-align:center;color:var(--gray-400);font-size:12px">'
+    + 'No class data available for this category.'
+    + '</div>';
+
+  /* ── KPI Cards ── */
+  var _kpiRows = classRows.length ? classRows : catRows;
+  if (_kpiRows.length && window.KPI && typeof KPI.renderFromRows === 'function') {
+    KPI.renderFromRows(
+      'kpiGrid',
+      _kpiRows,
+      catName || divName,
+      {
+        includeMarketShare: true,
+        countLabel: 'Classes',
+        countVal: classRows.length
+      }
+    );
+  if (window.InsightSummary) InsightSummary.render('categoryHighlights', classRows, { nameKey: 'CLASS' });
+  }
+
+  /* ── Labels ── */
+  var revTitle  = document.getElementById('revChartTitle');
+  var revSub    = document.getElementById('revChartSub');
+  var growTitle = document.getElementById('growthChartTitle');
+  var hmTitle   = document.getElementById('heatmapTitle');
+  var hmSub     = document.getElementById('heatmapSub');
+
+  if (revTitle)  revTitle.textContent  = catName ? 'Class Revenue — ' + catName : 'Class Revenue Performance';
+  if (revSub)    revSub.textContent    = 'Revenue CY vs LY · Classes within category';
+  if (growTitle) growTitle.textContent = catName ? 'Class Growth % — ' + catName : 'Class Growth % vs LY';
+  if (hmTitle)   hmTitle.textContent   = catName ? 'Class Heatmap — ' + catName : 'Class Performance Heatmap';
+  if (hmSub)     hmSub.textContent     = 'Darker = stronger performance · Click tile to view product trends';
+
+  /* ── Revenue CY vs LY chart ── */
+  (function () {
+    var revEl = document.getElementById('chartRevBar');
+    if (!revEl) return;
+
+    if (!classRows.length) {
+      revEl.innerHTML = noDataMsg;
+      return;
+    }
+
+    setTimeout(function () {
+      var active = classRows.filter(function (r) {
+        return parseFloat(r.SALES_P2) > 0;
+      });
+
+      if (!active.length) {
+        revEl.innerHTML = noDataMsg;
+        return;
+      }
+
+      var sorted = active.slice().sort(function (a, b) {
+        return (parseFloat(b.SALES_P2) || 0) - (parseFloat(a.SALES_P2) || 0);
+      });
+
+      var items  = sorted.slice(0, 8);
+      var maxRev = parseFloat(items[0] && items[0].SALES_P2) || 1;
+      var pw = revEl.offsetWidth || 320;
+      var lw = 72;
+      var tw = pw - lw - 58;
+      var bh = 11;
+      var gap = 3;
+      var svgH = items.length * (bh * 2 + gap + 2) + 26;
+
+      var s = '<svg width="100%" height="' + svgH + '" viewBox="0 0 ' + pw + ' ' + svgH
+            + '" xmlns="http://www.w3.org/2000/svg">';
+
+      s += '<defs><linearGradient id="cg_co" x1="0" y1="0" x2="1" y2="0">'
+         + '<stop offset="0%" stop-color="#2563eb"/>'
+         + '<stop offset="100%" stop-color="#60a5fa"/>'
+         + '</linearGradient></defs>';
+
+      items.forEach(function (r, i) {
+        var nm = (r.CLASS || ('Class ' + r.CLASS_ID))
+          .toString()
+          .replace(/^\d+\s*[-–—]\s*/, '')
+          .trim();
+
+        var cy = parseFloat(r.SALES_P2) || 0;
+        var ly = parseFloat(r.SALES_P1) || 0;
+        var cyw = Math.max(2, Math.round(cy / maxRev * tw));
+        var lyw = Math.max(2, Math.round(ly / maxRev * tw));
+        var y = i * (bh * 2 + gap + 2);
+        var chg = ly > 0 ? ((cy - ly) / ly * 100) : 0;
+        var cc = chg >= 0 ? '#16a34a' : '#dc2626';
+
+        s += '<text x="0" y="' + (y + 9) + '" font-size="9" font-weight="700" fill="#374151"'
+           + ' font-family="DM Sans,sans-serif">' + nm.slice(0, 11) + '</text>';
+
+        s += '<rect x="' + lw + '" y="' + y + '" width="' + tw + '" height="' + bh
+           + '" fill="#f1f5f9" rx="2"/>';
+
+        s += '<rect x="' + lw + '" y="' + y + '" width="' + cyw + '" height="' + bh
+           + '" fill="url(#cg_co)" rx="2" style="transform-box:fill-box;transform-origin:0 50%;'
+           + 'animation:svgBarSlide .6s cubic-bezier(0.22,1,0.36,1) ' + (i * 70) + 'ms both"/>';
+
+        s += '<rect x="' + lw + '" y="' + (y + bh + 2) + '" width="' + tw + '" height="'
+           + (bh - 4) + '" fill="#f1f5f9" rx="2"/>';
+
+        s += '<rect x="' + lw + '" y="' + (y + bh + 2) + '" width="' + lyw + '" height="'
+           + (bh - 4) + '" fill="#e2e8f0" rx="2" style="transform-box:fill-box;transform-origin:0 50%;'
+           + 'animation:svgBarSlide .6s cubic-bezier(0.22,1,0.36,1) ' + (i * 70 + 120) + 'ms both"/>';
+
+        s += '<text x="' + (lw + Math.max(cyw, lyw) + 5) + '" y="' + (y + bh - 2)
+           + '" font-size="9" fill="' + cc + '" font-family="DM Sans,sans-serif">'
+           + (chg >= 0 ? '+' : '') + chg.toFixed(1) + '%</text>';
+      });
+
+      var ly2 = svgH - 10;
+      s += '<rect x="' + lw + '" y="' + ly2 + '" width="9" height="7" fill="url(#cg_co)" rx="1"/>';
+      s += '<text x="' + (lw + 12) + '" y="' + (ly2 + 6) + '" font-size="8.5" fill="#94a3b8"'
+         + ' font-family="DM Sans,sans-serif">This Year</text>';
+      s += '<rect x="' + (lw + 64) + '" y="' + ly2 + '" width="9" height="7" fill="#e2e8f0" rx="1"/>';
+      s += '<text x="' + (lw + 76) + '" y="' + (ly2 + 6) + '" font-size="8.5" fill="#94a3b8"'
+         + ' font-family="DM Sans,sans-serif">Last Year</text>';
+      s += '</svg>';
+
+      revEl.innerHTML = s;
+    }, 50);
+  })();
+
+  /* ── Growth % chart ── */
+  (function () {
+    var growthEl = document.getElementById('chartGrowthBar');
+    if (!growthEl) return;
+
+    if (!classRows.length) {
+      growthEl.innerHTML = noDataMsg;
+      return;
+    }
+
+    setTimeout(function () {
+      var validRows = classRows.filter(function (r) {
+        var cy = parseFloat(r.SALES_P2);
+        var chg = parseFloat(r.SALES_PCT_CHG);
+        return cy > 0 && !isNaN(chg) && isFinite(chg) && Math.abs(chg) < 500;
+      });
+
+      if (!validRows.length) {
+        growthEl.innerHTML = noDataMsg;
+        return;
+      }
+
+      var sorted2 = validRows.slice().sort(function (a, b) {
+        return (parseFloat(b.SALES_PCT_CHG) || 0) - (parseFloat(a.SALES_PCT_CHG) || 0);
+      });
+
+      var items2 = sorted2.slice(0, 6);
+      var maxC = Math.max.apply(null, items2.map(function (r) {
+        return Math.abs(parseFloat(r.SALES_PCT_CHG) || 0);
+      })) || 1;
+
+      var aw = growthEl.offsetWidth || 260;
+      var lW = 64;
+      var valW = 44;
+      var barW = aw - lW - valW - 4;
+      var bh = 18;
+      var gap = 10;
+      var svgH = items2.length * (bh + gap) + 8;
+
+      var svg = '<svg width="100%" height="' + svgH + '" viewBox="0 0 ' + aw + ' ' + svgH
+              + '" xmlns="http://www.w3.org/2000/svg" style="display:block">';
+
+      items2.forEach(function (r, i) {
+        var nmFull = (r.CLASS || ('Class ' + (i + 1))).toString().trim();
+        var nm = nmFull.slice(0, 10);
+        var chg = parseFloat(r.SALES_PCT_CHG) || 0;
+        var fill = Math.max(4, Math.round(Math.abs(chg) / maxC * barW));
+        var col = chg >= 0 ? '#2563eb' : '#dc2626';
+        var y = i * (bh + gap);
+
+        var tipCO = nmFull.length > 10 ? ' data-tooltip="' + nmFull.replace(/"/g, '&quot;') + '"' : '';
+        svg += '<text x="0" y="' + (y + bh - 3) + '" font-size="9.5" fill="#64748b"'
+             + ' font-family="DM Sans,sans-serif"' + tipCO + '>' + nm + '</text>';
+
+        svg += '<rect x="' + lW + '" y="' + y + '" width="' + barW + '" height="' + bh
+             + '" fill="#f1f5f9" rx="3"/>';
+
+        svg += '<rect x="' + lW + '" y="' + y + '" width="' + fill + '" height="' + bh
+             + '" fill="' + col + '" rx="3" style="transform-box:fill-box;transform-origin:0 50%;'
+             + 'animation:svgBarSlide .5s cubic-bezier(0.22,1,0.36,1) ' + (i * 60) + 'ms both"/>';
+
+        svg += '<text x="' + (aw - 2) + '" y="' + (y + bh - 3) + '" text-anchor="end"'
+             + ' font-size="9.5" font-weight="600" fill="' + col + '"'
+             + ' font-family="DM Sans,sans-serif">'
+             + (chg >= 0 ? '+' : '') + chg.toFixed(1) + '%</text>';
+      });
+
+      svg += '</svg>';
+      growthEl.innerHTML = svg;
+    }, 50);
+  })();
+
+  /* ── Dashboard init: heatmap + table use class rows ── */
+  if (window.Dashboard && typeof Dashboard.init === 'function') {
+    Dashboard.init({
+      level: 'category-overview',
+      rows: classRows,
+      nameField: 'CLASS',
+      idField: 'CLASS_ID',
+      metric: 'SALES_P2',
+      period: period,
+      deptId: deptFilter,
+      catId: catFilter,
+      deptName: deptName,
+      catName: catName,
+      navUrl: null,
+      clickFn: classRows.length ? function (r, name, id) {
+        var target = '/product-trends?dept=' + encodeURIComponent(deptFilter)
+          + '&cat=' + encodeURIComponent(catFilter)
+          + '&class=' + encodeURIComponent(id)
+          + '&period=' + encodeURIComponent(period);
+        if (window.navigateOnce) window.navigateOnce(target); else window.location.href = target;
+      } : null,
+      chatContext: classRows.length + ' classes in "' + catName
+        + '" (Dept ' + deptFilter + '). Period: ' + period + '.'
+    });
+  }
+
+  if (!classRows.length) {
+    var hmGrid = document.getElementById('heatmapGrid');
+    if (hmGrid) hmGrid.innerHTML = noDataMsg;
+
+    var hmLeg = document.getElementById('hmLegend');
+    if (hmLeg) hmLeg.style.display = 'none';
+  }
+
+  /* ── Chatbot context ── */
+  if (window.chatbot && typeof chatbot.setContext === 'function') {
+    chatbot.setContext(
+      'Analysing ' + classRows.length + ' classes within category "' + catName
+      + '" (Dept ' + deptFilter + '). Period: ' + period + '.'
+      + (
+        classRows.length && window.KPI
+          ? ' Revenue: ' + KPI.fmtINR(KPI.sum(classRows, 'SALES_P2'))
+            + '. Avg AGP: ' + KPI.fmtPct(KPI.avg(classRows, 'AGP_PCT_P2')) + '.'
+          : ''
+      )
+    );
+  }
+
+  /* ── Period switcher ── */
+  var periodSel = document.getElementById('coPeriodSel');
+  if (periodSel) {
+    periodSel.addEventListener('change', function () {
+      var url = '/category-overview?period=' + encodeURIComponent(this.value);
+      if (deptFilter) url += '&dept=' + encodeURIComponent(deptFilter);
+      if (catFilter)  url += '&cat='  + encodeURIComponent(catFilter);
+      if (window.navigateOnce) window.navigateOnce(url); else window.location.href = url;
+    });
+  }
+})();
+</script>
+{% endblock %}

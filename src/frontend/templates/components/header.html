@@ -1,0 +1,83 @@
+<header class="app-header">
+  <div class="app-header-inner">
+
+    <div class="app-brand">
+      <div class="app-brand-icon">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+        </svg>
+      </div>
+      <a href="/division" style="text-decoration:none">
+        <div class="app-brand-text">
+          <span class="app-brand-name">Agentic Merchandising Platform</span>
+        </div>
+      </a>
+      <!-- Live current date — updates on every page load -->
+      <div style="margin-left:14px;padding-left:14px;border-left:1px solid var(--gray-200);display:flex;flex-direction:column;line-height:1.35">
+        <span id="headerDay"  style="font-size:11.5px;font-weight:700;color:var(--gray-700)"></span>
+        <span id="headerDate" style="font-size:10px;color:var(--gray-400)"></span>
+      </div>
+    </div>
+
+    {% set nav_dept = request.args.get('dept') or request.args.get('id') or '1' %}
+    {% set nav_cat = request.args.get('cat') or (request.args.get('id') if request.endpoint == 'dashboard.category' else '') %}
+    {% set nav_class = request.args.get('class', '') %}
+    {% set nav_period = request.args.get('period', 'year_to_date') %}
+
+    <nav class="app-nav">
+      <a href="/division" class="nav-tab {% if request.endpoint == 'dashboard.division' %}active{% endif %}">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        Division
+      </a>
+      <a href="/department?id={{ nav_dept }}&period={{ nav_period }}" class="nav-tab {% if request.endpoint == 'dashboard.department' %}active{% endif %}">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        Department
+      </a>
+      <a href="/category-overview?dept={{ nav_dept }}{% if nav_cat %}&cat={{ nav_cat }}{% endif %}&period={{ nav_period }}" class="nav-tab {% if request.endpoint == 'dashboard.category_overview' %}active{% endif %}">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+        Category
+      </a>
+      <a href="/product-trends?dept={{ nav_dept }}{% if nav_cat %}&cat={{ nav_cat }}{% endif %}{% if nav_class %}&class={{ nav_class }}{% endif %}&period={{ nav_period }}" class="nav-tab {% if request.endpoint == 'dashboard.product_trends' %}active{% endif %}">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        Product Trends
+      </a>
+      <a href="/vendor" class="nav-tab {% if request.endpoint == 'dashboard.vendor' %}active{% endif %}">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>
+        Vendor Insights
+      </a>
+    </nav>
+
+    <div class="app-header-right">
+
+      {% if session.get('user_name') %}
+      <div style="display:flex;align-items:center;gap:8px;margin-right:6px;padding-right:14px;border-right:1px solid var(--gray-200)">
+        <span style="font-size:11.5px;color:var(--gray-500)">{{ session.get('user_name') }}</span>
+        <a href="{{ url_for('dashboard.logout') }}" style="font-size:11.5px;color:var(--blue-600);text-decoration:none;font-weight:600">Sign out</a>
+      </div>
+      {% endif %}
+
+      <button class="hdr-icon-btn" title="Export to PDF" onclick="window.print()">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+      </button>
+
+      <button class="btn-ai" onclick="chatbot.toggle()">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        AI Assistant
+      </button>
+    </div>
+
+  </div>
+</header>
+
+<script>
+/* Live date in header — runs on every page */
+(function() {
+  var DAYS  = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+  var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var now   = new Date();
+  var day   = document.getElementById('headerDay');
+  var date  = document.getElementById('headerDate');
+  if (day)  day.textContent  = DAYS[now.getDay()];
+  if (date) date.textContent = now.getDate() + ' ' + MONTHS[now.getMonth()] + ' ' + now.getFullYear();
+})();
+</script>

@@ -1,0 +1,18 @@
+/* product-table.css — Product Trends page styles */
+#productTable { width:100%; border-collapse:collapse; font-size:12px; min-width:900px; }
+#productTable thead th { padding:9px 14px; font-size:10px; font-weight:700; color:#64748b; text-transform:uppercase; letter-spacing:.05em; border-bottom:1.5px solid #e2e8f0; background:#f8fafc; white-space:nowrap; user-select:none; }
+#productTable thead th:first-child { text-align:left; }
+#productTable thead th:not(:first-child) { text-align:right; }
+#productTable tbody td { padding:9px 14px; border-bottom:1px solid #f1f5f9; }
+
+/* ADD THIS BLOCK to truncate long product names */
+#productTable tbody td:first-child { 
+    max-width: 250px; 
+    white-space: nowrap; 
+    overflow: hidden; 
+    text-overflow: ellipsis; 
+}
+
+#productTable tbody td:not(:first-child) { text-align:right; }
+#productTable .tfoot-total td { padding:9px 14px; font-size:11px; font-weight:700; background:#f8fafc; border-top:1.5px solid #e2e8f0; text-align:right; }
+#productTable .tfoot-total td:first-child { text-align:left; color:#64748b; }

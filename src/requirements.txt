@@ -1,0 +1,34 @@
+# ══════════════════════════════════════════════════════════════════
+#  Analytics Dashboard — Python Dependencies
+#  Install with:  pip install -r requirements.txt
+# ══════════════════════════════════════════════════════════════════
+
+
+# ── Flask (core — always required) ───────────────────────────────
+flask>=3.0.0
+flask-cors>=4.0.0
+
+
+# ── Environment variables (.env file support) ─────────────────────
+python-dotenv>=1.0.0
+
+
+# ── Databricks SQL + data handling ───────────────────────────────
+databricks-sdk>=0.20.0
+databricks-sql-connector>=3.0.0
+pandas>=2.0.0
+pyarrow>=12.0.0
+requests>=2.31.0
+
+
+# ── OpenAI (optional — only needed for AI chatbot) ────────────────
+openai>=1.0.0
+
+
+# ── Swagger UI (API docs at /api/docs) ────────────────────────────
+flask-swagger-ui>=4.11.1
+
+openpyxl>=3.1.0
+pdfplumber>=0.10.0
+python-pptx>=0.6.21
+numpy>=1.24.0

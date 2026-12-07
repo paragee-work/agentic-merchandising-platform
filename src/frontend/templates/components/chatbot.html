@@ -1,0 +1,113 @@
+<!-- Pin Panel -->
+<div id="pinPanel" class="pin-panel">
+  <div class="pin-panel-hdr">
+    <span class="pin-panel-title">Pinned Insights</span>
+    <div class="pin-panel-actions">
+      <button class="pin-clear-btn" onclick="chatbot.clearPins()">Clear All</button>
+      <button class="pin-close-btn" onclick="chatbot.togglePins()">&#10005;</button>
+    </div>
+  </div>
+  <div id="pinList" class="pin-list"></div>
+</div>
+
+<!-- Session History Panel -->
+<div id="historyPanel" class="pin-panel">
+  <div class="pin-panel-hdr">
+    <span class="pin-panel-title">Session History</span>
+    <div class="pin-panel-actions">
+      <button class="pin-clear-btn" onclick="chatbot.clearHistory()">Clear All</button>
+      <button class="pin-close-btn" onclick="chatbot.toggleHistory()">&#10005;</button>
+    </div>
+  </div>
+  <div id="historyList" class="pin-list"></div>
+</div>
+
+<!-- Chat Panel -->
+<div id="chatPanel" class="chat-panel chat-hidden">
+  <div class="chat-hdr">
+    <div class="chat-hdr-left">
+      <div class="chat-hdr-icon">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        </svg>
+      </div>
+      <span class="chat-hdr-title">AI Assistant</span>
+    </div>
+    <div class="chat-hdr-btns">
+      <button class="chat-hdr-btn" title="Chat History" onclick="chatbot.toggleHistory()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <circle cx="12" cy="12" r="10"/>
+          <polyline points="12 6 12 12 16 14"/>
+        </svg>
+      </button>
+
+      <button class="chat-hdr-btn" title="Clear conversation" onclick="chatbot.clear()">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <polyline points="3 6 5 6 21 6" />
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+          <path d="M10 11v6M14 11v6" />
+        </svg>
+      </button>
+      <button class="chat-hdr-btn" onclick="chatbot.toggle()">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="chat-stats-bar" id="chatStatsBar">Questions: <strong>0</strong></div>
+
+  <div id="chatMsgs" class="chat-msgs">
+    <div class="chat-row-bot">
+      <div class="chat-bot-av">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        </svg>
+      </div>
+      <div class="chat-bubble-bot">
+        Hello. I&rsquo;m your <strong>AI Analyst</strong>. Ask me anything about the data on screen — KPIs, trends,
+        department performance, or market share.<br><br>
+        <strong>Tip:</strong> Hover any heatmap tile to see two context-specific questions. Right-click KPI cards or
+        metric tabs for instant analysis.
+      </div>
+    </div>
+    <div class="chat-followups">
+      <div class="chat-fu-label">Quick start</div>
+      <button class="chat-fu-btn"
+        onclick="chatbot.ask('Summarise division performance in 3 key points with exact numbers')">Summarise division
+        performance</button>
+      <button class="chat-fu-btn" onclick="chatbot.ask('What are the top 3 risks to monitor this week?')">Top 3 risks
+        this week</button>
+      <button class="chat-fu-btn"
+        onclick="chatbot.ask('Which departments need the most urgent attention and why?')">Departments needing
+        attention</button>
+    </div>
+  </div>
+
+  <div class="chat-footer">
+    <textarea id="chatInput" class="chat-input" rows="1" placeholder="Ask about any metric or department…"
+      onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();chatbot.send();}"></textarea>
+    <button class="chat-stop" id="chatStopBtn" onclick="chatbot.stop()" title="Stop" style="display:none">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+        <rect x="3" y="3" width="18" height="18" rx="2" />
+      </svg>
+    </button>
+    <button class="chat-send" id="chatSendBtn" onclick="chatbot.send()">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+        <line x1="22" y1="2" x2="11" y2="13" />
+        <polygon points="22 2 15 22 11 13 2 9 22 2" />
+      </svg>
+    </button>
+  </div>
+</div>
+
+<!-- Taskbar -->
+<div id="chatTaskbar" class="chat-taskbar" onclick="chatbot.toggle()">
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+  </svg>
+  <span class="chat-taskbar-label">AI Assistant</span>
+  <span class="chat-unread-dot" id="chatUnreadDot"></span>
+</div>

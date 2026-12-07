@@ -1,0 +1,1341 @@
+{% extends "layout/base.html" %}
+{% block title %}Vendor Insights{% endblock %}
+
+{% block extra_head %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+{% endblock %}
+
+{% block content %}
+<script>
+  window.PAGE_PERIOD_LABEL = "{{ period_label }}";
+  window.PAGE_DIVISION     = "{{ division_name }}";
+  window.PAGE_FILTER_CONFIG = {
+    level:       'vendor',
+    dept_id:     '{{ dept_id }}',
+    cat_id:      '{{ cat_id }}',
+    time_period: '{{ period }}',
+    comparison:  '{{ comparison }}',
+  };
+  window.PAGE_DEPTS = {{ all_depts | tojson }};
+  window.PAGE_CATS  = {{ all_cats  | tojson }};
+  window.VENDOR_PERIOD_COMPARISONS = {{ vendor_period_comparisons | tojson }};
+  window.VENDOR_COMPARISON_LABELS  = {{ vendor_comparison_labels  | tojson }};
+  window.VENDOR_COMPARISON_DEFAULTS= {{ vendor_comparison_defaults| tojson }};
+</script>
+
+<style>
+.vendor-status-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.vendor-status-card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px 24px;display:flex;align-items:center;gap:16px}
+.vendor-status-card.needs-review{border-left:4px solid #dc2626}
+.vendor-status-card.on-track{border-left:4px solid #16a34a}
+
+#vendorDetailPanel{display:none;background:#fff;border:1px solid var(--gray-200);border-radius:var(--radius);box-shadow:var(--shadow-md);overflow:hidden;scroll-margin-top:16px}
+#vendorDetailPanel.visible{display:block}
+.vd-header{padding:18px 24px 14px;border-bottom:1px solid var(--gray-100)}
+.vd-label{font-size:10px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.07em;margin-bottom:6px}
+.vd-name-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.vd-name{font-size:20px;font-weight:800;color:var(--gray-900)}
+.vd-status-badge{display:inline-flex;align-items:center;gap:5px;padding:4px 11px;border-radius:99px;font-size:11px;font-weight:700}
+.vd-status-badge.needs-review{background:#fff1f2;color:#dc2626}
+.vd-status-badge.on-track{background:#f0fdf4;color:#16a34a}
+.vd-meta-row{display:flex;align-items:center;gap:20px;margin-top:8px;font-size:12px;color:var(--gray-500);flex-wrap:wrap}
+.vd-meta-row strong{color:var(--gray-800)}
+.vd-meta-sep{color:var(--gray-300)}
+.vd-close-btn{margin-left:auto;background:none;border:1px solid var(--gray-200);border-radius:6px;padding:4px 8px;cursor:pointer;color:var(--gray-400);font-size:16px;line-height:1}
+.vd-close-btn:hover{background:var(--gray-100);color:var(--gray-700)}
+
+.fm-section{padding:16px 24px;border-bottom:1px solid var(--gray-100)}
+.fm-title-row{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:12px}
+.fm-title{font-size:13px;font-weight:700;color:var(--gray-900)}
+.fm-scope-sub{font-size:10px;color:var(--gray-400);margin-top:2px}
+.fm-scope-link{font-size:11px;color:var(--blue-600);font-weight:600;cursor:pointer;text-decoration:underline;white-space:nowrap;padding-top:2px}
+.fm-wrap{overflow-x:auto;border:1px solid var(--gray-200);border-radius:8px}
+.fm-table{width:100%;border-collapse:collapse;font-size:11px}
+.fm-table th{background:var(--gray-50);padding:6px 8px;text-align:right;font-size:9px;font-weight:700;color:var(--gray-500);text-transform:uppercase;letter-spacing:.04em;border-bottom:1.5px solid var(--gray-200);border-right:1px solid var(--gray-100);white-space:nowrap}
+.fm-table th:last-child{border-right:none}.fm-table th:first-child{text-align:left;min-width:80px}
+.fm-table td{padding:5px 8px;text-align:right;border-bottom:1px solid var(--gray-100);border-right:1px solid var(--gray-100);white-space:nowrap}
+.fm-table td:last-child{border-right:none}.fm-table td:first-child{text-align:left}
+.fm-table tr:last-child td{border-bottom:none}
+.fm-cy{font-size:12px;font-weight:700;color:var(--gray-900)}
+.fm-ly{font-size:9.5px;color:var(--gray-400)}
+.fm-chg{font-size:9.5px;font-weight:700}
+.fm-chg.up{color:var(--green)}.fm-chg.dn{color:var(--red)}
+.fm-row-label{font-size:9px;font-weight:700;color:var(--gray-500);text-transform:uppercase;letter-spacing:.03em;line-height:1.3}
+
+.cat-section{padding:16px 24px;border-bottom:1px solid var(--gray-100)}
+.cat-section-title{font-size:13px;font-weight:700;color:var(--gray-900);margin-bottom:10px}
+.cat-tbl-wrap{overflow-x:auto;border:1px solid var(--gray-200);border-radius:8px}
+.cat-table{width:100%;border-collapse:collapse;font-size:11px}
+.cat-table th{background:var(--gray-50);padding:6px 8px;text-align:right;font-size:9px;font-weight:700;color:var(--gray-500);text-transform:uppercase;letter-spacing:.04em;border-bottom:1.5px solid var(--gray-200);border-right:1px solid var(--gray-100);white-space:nowrap}
+.cat-table th:first-child{text-align:left}.cat-table th:last-child{border-right:none}
+.cat-table td{padding:7px 8px;text-align:right;border-bottom:1px solid var(--gray-100);border-right:1px solid var(--gray-100);vertical-align:top;max-width:180px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cat-table td:first-child{text-align:left}.cat-table td:last-child{border-right:none}
+.cat-table tr:last-child td{border-bottom:none}
+.cat-row{cursor:pointer}.cat-row:hover td{background:var(--blue-50)!important}
+.nt-cy{font-size:11.5px;font-weight:700;color:var(--gray-900)}
+.nt-ly{font-size:9.5px;color:var(--gray-400)}
+.nt-chg{font-size:9.5px;font-weight:700}
+.nt-chg.up{color:var(--green)}.nt-chg.dn{color:var(--red)}
+.health-badge-ok{display:inline-flex;align-items:center;gap:4px;color:#16a34a;font-size:10.5px;font-weight:700;background:#f0fdf4;padding:2px 8px;border-radius:99px}
+.health-badge-nr{display:inline-flex;align-items:center;gap:4px;color:#dc2626;font-size:10.5px;font-weight:700;background:#fff1f2;padding:2px 8px;border-radius:99px}
+
+.kt-section{padding:14px 24px;border-bottom:1px solid var(--gray-100)}
+#ktBox{display:none;margin-top:12px;background:#f8fafc;border:1px solid var(--gray-200);border-radius:8px;padding:12px 16px}
+#ktBox.visible{display:block}
+.kt-box-title{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:700;color:var(--gray-800);margin-bottom:8px}
+#ktText{font-size:12.5px;color:var(--gray-700);line-height:1.65}
+.kt-spinner{display:inline-block;width:14px;height:14px;border:2px solid var(--gray-200);border-top-color:var(--blue-500);border-radius:50%;animation:vd-spin .7s linear infinite}
+@keyframes vd-spin{to{transform:rotate(360deg)}}
+
+.ncrc-section{padding:16px 24px 24px}
+.ncrc-breadcrumb{display:flex;align-items:center;gap:8px;font-size:12px;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--gray-100);flex-wrap:wrap}
+.ncrc-breadcrumb .bc-arrow{color:var(--blue-500);font-size:14px;font-weight:700}
+.ncrc-breadcrumb .bc-cat{font-size:14px;font-weight:800;color:var(--blue-600)}
+.ncrc-breadcrumb .bc-dept{color:var(--gray-500)}
+.ncrc-breadcrumb .bc-back{margin-left:auto;font-size:11px;font-weight:600;color:var(--blue-500);cursor:pointer;text-decoration:underline;white-space:nowrap}
+.ncrc-title{font-size:13px;font-weight:700;color:var(--gray-900);margin-bottom:12px}
+.diag-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.diag-tab{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:99px;font-size:11px;font-weight:600;cursor:pointer;border:1.5px solid var(--gray-200);background:#fff;color:var(--gray-600);font-family:inherit;transition:all .12s}
+.diag-tab .tab-count{background:var(--gray-100);color:var(--gray-600);font-size:10px;font-weight:800;padding:1px 6px;border-radius:99px;min-width:18px;text-align:center}
+.diag-tab.active{border-color:var(--gray-900);background:var(--gray-900);color:#fff!important}
+.diag-tab.active .tab-count{background:rgba(255,255,255,.2);color:#fff!important}
+.diag-tab.ci{border-color:#ede9fe;color:#7c3aed}.diag-tab.ci .tab-count{background:#ede9fe;color:#7c3aed}
+.diag-tab.ci.active{border-color:#7c3aed;background:#7c3aed;color:#fff!important}.diag-tab.ci.active .tab-count{background:rgba(255,255,255,.25);color:#fff!important}
+.diag-tab.uf{border-color:#fee2e2;color:var(--red)}.diag-tab.uf .tab-count{background:#fee2e2;color:var(--red)}
+.diag-tab.uf.active{border-color:var(--red);background:var(--red);color:#fff!important}.diag-tab.uf.active .tab-count{background:rgba(255,255,255,.25);color:#fff!important}
+.diag-tab.of{border-color:#ffedd5;color:var(--amber)}.diag-tab.of .tab-count{background:#ffedd5;color:var(--amber)}
+.diag-tab.of.active{border-color:var(--amber);background:var(--amber);color:#fff!important}.diag-tab.of.active .tab-count{background:rgba(255,255,255,.25);color:#fff!important}
+.diag-tab.ds{border-color:#cffafe;color:#0891b2}.diag-tab.ds .tab-count{background:#cffafe;color:#0891b2}
+.diag-tab.ds.active{border-color:#0891b2;background:#0891b2;color:#fff!important}.diag-tab.ds.active .tab-count{background:rgba(255,255,255,.25);color:#fff!important}
+.diag-tab.de{border-color:#dcfce7;color:#16a34a}.diag-tab.de .tab-count{background:#dcfce7;color:#16a34a}
+.diag-tab.de.active{border-color:#16a34a;background:#16a34a;color:#fff!important}.diag-tab.de.active .tab-count{background:rgba(255,255,255,.25);color:#fff!important}
+.diag-desc{display:none;padding:7px 12px;border-radius:7px;font-size:11px;margin-bottom:10px;line-height:1.5}
+.diag-desc.visible{display:block}
+.diag-desc.ci{background:#f5f3ff;color:#5b21b6;border:1px solid #ddd6fe}
+.diag-desc.uf{background:#fff1f2;color:#991b1b;border:1px solid #fecaca}
+.diag-desc.of{background:#fffbeb;color:#92400e;border:1px solid #fde68a}
+.diag-desc.ds{background:#ecfeff;color:#164e63;border:1px solid #a5f3fc}
+.diag-desc.de{background:#f0fdf4;color:#14532d;border:1px solid #bbf7d0}
+.rec-box{background:#f8fafc;border:1px solid var(--gray-200);border-radius:8px;padding:12px 16px;margin-bottom:14px}
+.rec-box-title{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:700;color:var(--gray-800);margin-bottom:6px}
+.rec-box-title .subtitle{font-weight:500;color:var(--gray-500)}
+.rec-desc{font-size:11.5px;color:var(--gray-600);margin-bottom:8px;line-height:1.55}
+.rec-list{display:flex;flex-direction:column;gap:4px}
+.rec-item{display:flex;align-items:flex-start;gap:7px;font-size:11.5px;color:var(--gray-700);line-height:1.5}
+.rec-arrow{flex-shrink:0;margin-top:1px;color:var(--blue-500)}
+
+.ncrc-tbl-wrap{overflow-x:auto;border:1px solid var(--gray-200);border-radius:8px}
+.ncrc-table{width:100%;border-collapse:collapse;font-size:11px;table-layout:fixed}
+.ncrc-table thead th{background:var(--gray-50);padding:6px 8px;text-align:right;font-size:9px;font-weight:700;color:var(--gray-500);text-transform:uppercase;letter-spacing:.04em;border-bottom:1.5px solid var(--gray-200);border-right:1px solid var(--gray-200);white-space:nowrap;position:sticky;top:0;z-index:2}
+.ncrc-table thead th:last-child{border-right:none}
+.ncrc-table thead th:first-child,.ncrc-table thead th:nth-child(2){text-align:left}
+.ncrc-table tbody tr{border-bottom:1px solid var(--gray-100)}
+.ncrc-table tbody tr.ncrc-data-row{cursor:pointer}
+.ncrc-table tbody tr.ncrc-data-row:hover td{background:var(--blue-50)!important}
+.ncrc-table tbody tr.ncrc-data-row.expanded td{background:#f0f9ff!important;border-bottom:none}
+.ncrc-table tbody td{padding:6px 8px;text-align:right;vertical-align:middle;border-right:1px solid var(--gray-100);max-width:180px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ncrc-table tbody td:last-child{border-right:none}
+.ncrc-table tbody td:first-child,.ncrc-table tbody td:nth-child(2){text-align:left}
+.ncrc-name-cell{font-weight:600;color:var(--gray-900);font-size:11.5px}
+.ncrc-id-cell{font-size:10px;color:var(--gray-400);margin-top:1px}
+.ncrc-tag{display:inline-flex;align-items:center;gap:2px;padding:1px 5px;border-radius:4px;font-size:9px;font-weight:700;margin:1px}
+.ncrc-tag.ci{background:#ede9fe;color:#7c3aed}.ncrc-tag.uf{background:#fee2e2;color:var(--red)}
+.ncrc-tag.of{background:#ffedd5;color:var(--amber)}.ncrc-tag.ds{background:#cffafe;color:#0891b2}
+.ncrc-tag.de{background:#dcfce7;color:#16a34a}
+.ncrc-expand-cell{width:28px;text-align:center!important;color:var(--gray-400);font-size:11px}
+tr.expanded .ncrc-expand-cell{color:var(--blue-500)}
+.ncrc-footer{display:flex;align-items:center;justify-content:space-between;padding:10px 0;font-size:11px;color:var(--gray-500);flex-wrap:wrap;gap:8px;margin-top:10px}
+.ncrc-footer a{color:var(--blue-600);font-weight:700;text-decoration:none;cursor:pointer}
+
+.ncrc-chart-row td{padding:0!important;background:#f8fafc!important;border-bottom:2px solid var(--blue-200)!important}
+.ncrc-chart-panel{padding:16px 20px 20px;animation:ncrcIn .2s ease}
+@keyframes ncrcIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
+.ncp-header{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px}
+.ncp-title{font-size:12.5px;font-weight:700;color:var(--gray-900)}
+.ncp-metric-tabs{display:flex;gap:4px;flex-wrap:wrap}
+.ncp-tab{padding:4px 11px;border-radius:99px;font-size:11px;font-weight:600;cursor:pointer;border:1px solid var(--gray-200);background:#fff;color:var(--gray-500);font-family:inherit;transition:all .1s}
+.ncp-tab.active{background:var(--blue-600);color:#fff;border-color:var(--blue-600)}
+.ncp-tab:hover:not(.active){background:var(--gray-100)}
+.ncp-chart-wrap{position:relative;height:220px}
+.chart-stats-row{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--gray-100);margin-top:12px}
+.chart-stat{padding:10px 14px;text-align:center;border-right:1px solid var(--gray-100)}
+.chart-stat:last-child{border-right:none}
+.chart-stat-label{font-size:10px;color:var(--gray-400);margin-bottom:4px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.chart-stat-value{font-size:16px;font-weight:800;color:var(--gray-900)}
+.chart-stat-value.up{color:var(--green)}.chart-stat-value.dn{color:var(--red)}
+
+.drivers-section{padding:0 0 14px}
+.drivers-title{font-size:10px;font-weight:700;color:var(--gray-500);text-transform:uppercase;letter-spacing:.07em;margin-bottom:10px;display:flex;align-items:center;gap:5px}
+.drivers-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-bottom:12px}
+.driver-card{background:#fff;border:1px solid var(--gray-200);border-radius:8px;padding:10px 12px}
+.driver-card-label{font-size:9px;font-weight:700;color:var(--gray-400);text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px}
+.driver-card-cy{font-size:13px;font-weight:800;color:var(--gray-900)}
+.driver-card-ly{font-size:9.5px;color:var(--gray-400);margin-top:1px}
+.driver-card-chg{font-size:10px;font-weight:700;margin-top:2px}
+.driver-card-chg.up{color:var(--green)}.driver-card-chg.dn{color:var(--red)}
+.driver-card-cat{font-size:9px;color:var(--gray-400);margin-top:1px}
+.driver-card-cat span{font-weight:700}
+.drivers-insight{background:#f0f7ff;border:1px solid #bfdbfe;border-left:3px solid var(--blue-500);border-radius:0 7px 7px 0;padding:10px 14px;margin-bottom:14px;font-size:11.5px;color:var(--gray-700);line-height:1.6}
+.drivers-insight-label{font-size:9px;font-weight:700;color:var(--blue-600);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px}
+
+.vendor-row{cursor:pointer}
+.vendor-row:hover td{background:var(--blue-50)!important}
+.vendor-row.selected td{background:#eff6ff!important}
+</style>
+
+<nav class="breadcrumb">
+  <a href="/division" class="bc-link">{{ division_name }}</a>
+  {% if dept_id %}
+  <span class="bc-sep">&rsaquo;</span>
+  <a href="/department?id={{ dept_id }}&period={{ period }}" class="bc-link">
+    {{ all_depts | selectattr('id','equalto',dept_id) | map(attribute='name') | first | default('Department') }}
+  </a>
+  {% endif %}
+  <span class="bc-sep">&rsaquo;</span>
+  <span class="bc-current">Vendor Insights</span>
+</nav>
+
+<div class="page-header">
+  <div>
+    <div class="page-title">Vendor Insights</div>
+    <div class="page-sub">Vendor ranking by composite attention score &mdash; {{ total_vendors }} active vendors. Click any row to view details.</div>
+  </div>
+  <div class="page-meta" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <select class="btn-outline" style="cursor:pointer" onchange="VendorFilters.changePeriod(this.value)">
+      {% for p, lbl in periods.items() %}
+      <option value="{{ p }}" {% if p == period %}selected{% endif %}>{{ lbl }}</option>
+      {% endfor %}
+    </select>
+    <select class="btn-outline" style="cursor:pointer" id="comparisonSelector"
+      onchange="VendorFilters.changeComparison(this.value)">
+    </select>
+    <button class="btn-outline" onclick="VendorTable.exportCSV()">&#8595; CSV</button>
+    <button class="btn-outline" id="vendorFilterBtn" onclick="UFilter.toggle()"
+      style="display:flex;align-items:center;gap:6px">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+      </svg> Filters
+    </button>
+  </div>
+</div>
+
+<!-- Status strip -->
+<div class="vendor-status-grid">
+  <div class="vendor-status-card needs-review">
+    <div style="width:44px;height:44px;border-radius:10px;background:#fff1f2;display:flex;align-items:center;justify-content:center;flex-shrink:0">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+    </div>
+    <div>
+      <div style="font-size:32px;font-weight:800;color:#dc2626;line-height:1">{{ attn }}</div>
+      <div style="font-size:12px;font-weight:600;color:#64748b;margin-top:2px">vendors</div>
+      <div style="font-size:11px;color:#dc2626;font-weight:700;margin-top:1px">Needs Review</div>
+    </div>
+  </div>
+  <div class="vendor-status-card on-track">
+    <div style="width:44px;height:44px;border-radius:10px;background:#f0fdf4;display:flex;align-items:center;justify-content:center;flex-shrink:0">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
+    </div>
+    <div>
+      <div style="font-size:32px;font-weight:800;color:#16a34a;line-height:1">{{ on_track }}</div>
+      <div style="font-size:12px;font-weight:600;color:#64748b;margin-top:2px">vendors</div>
+      <div style="font-size:11px;color:#16a34a;font-weight:700;margin-top:1px">On Track</div>
+    </div>
+  </div>
+</div>
+
+{% if rows %}
+<div class="kpi-grid" id="kpiGrid"></div>
+
+<!-- Vendor Table -->
+<div class="section-card">
+  <div class="section-top">
+    <div>
+      <div class="section-title">Vendor Performance Ranking</div>
+      <div class="section-sub" id="vendorCountSub">Sorted by attention score &middot; click a row to explore &middot; {{ rows|length }} vendors</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <div style="display:flex;gap:0">
+        <input id="vendorSearch" type="text" placeholder="Search vendor..."
+          style="padding:7px 10px;border-radius:7px 0 0 7px;border:1px solid var(--gray-200);border-right:0;font-family:inherit;font-size:12px;width:170px;outline:none"
+          oninput="VendorTable.search(this.value)">
+        <button onclick="VendorTable.search(document.getElementById('vendorSearch').value)"
+          style="padding:7px 12px;border-radius:0 7px 7px 0;border:1px solid #2563eb;background:#2563eb;color:#fff;font-size:12px;cursor:pointer;font-family:inherit">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        </button>
+      </div>
+      <select id="vendorStatusFilter" onchange="VendorTable.filterStatus(this.value)"
+        style="padding:7px 10px;border-radius:7px;border:1px solid var(--gray-200);font-family:inherit;font-size:12px;cursor:pointer;background:#fff">
+        <option value="">All Statuses</option>
+        <option value="Needs Review">Needs Review</option>
+        <option value="On Track">On Track</option>
+      </select>
+    </div>
+  </div>
+  <div id="vendorFilterBar" style="display:none;padding:6px 14px;background:#eff6ff;border-bottom:1px solid #bfdbfe;font-size:10.5px;color:#2563eb;gap:8px;align-items:center;flex-wrap:wrap"></div>
+  <div class="tbl-wrap" style="max-height:400px;overflow-y:auto">
+    <table class="data-table" id="vendorTable">
+      <thead id="vendorHead"></thead>
+      <tbody id="vendorBody"></tbody>
+      <tfoot id="vendorFoot"></tfoot>
+    </table>
+  </div>
+</div>
+
+<!-- VENDOR DETAIL PANEL -->
+<div id="vendorDetailPanel">
+  <div id="vdLoading" style="padding:40px;text-align:center;display:flex;align-items:center;justify-content:center;gap:10px;color:var(--gray-400);font-size:13px">
+    <div class="kt-spinner"></div> Loading vendor data&hellip;
+  </div>
+  <div id="vdContent" style="display:none">
+
+    <!-- Header -->
+    <div class="vd-header">
+      <div class="vd-label">Vendor Insights</div>
+      <div class="vd-name-row">
+        <div class="vd-name" id="vdName"></div>
+        <span class="vd-status-badge" id="vdStatusBadge"></span>
+        <button class="vd-close-btn" onclick="VendorDetail.close()" title="Close">&times;</button>
+      </div>
+      <div class="vd-meta-row">
+        <span>NCRCs: <strong id="vdNcrcImpacted"></strong> impacted of <strong id="vdNcrcTotal"></strong> total</span>
+        <span class="vd-meta-sep">|</span>
+        <span>Categories: <strong id="vdCatImpacted"></strong> impacted of <strong id="vdCatTotal"></strong> total</span>
+      </div>
+    </div>
+
+    <!-- Financial Metrics -->
+    <div class="fm-section">
+      <div class="fm-title-row">
+        <div>
+          <div class="fm-title">Financial Metrics</div>
+
+        </div>
+
+      </div>
+      <div class="fm-wrap">
+        <table class="fm-table">
+          <thead><tr>
+            <th></th><th>Sales</th><th>Units</th><th>AIV</th>
+            <th>AGP %</th><th>AGP $</th><th>COGS</th>
+            <th>Allowances</th><th>Cost</th>
+            <th>BOG %</th><th>Markdown %</th><th>MD Funding %</th>
+          </tr></thead>
+          <tbody id="fmBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Category Table -->
+    <div class="cat-section" id="catSection">
+      <div class="cat-section-title">Categories &mdash; click a row to view NCRCs</div>
+      <div class="cat-tbl-wrap">
+        <table class="cat-table">
+          <thead><tr>
+            <th style="text-align:left;min-width:160px">Category</th>
+            <th style="text-align:left;width:100px">Health</th>
+            <th style="width:55px">NCRCs</th>
+            <th style="width:90px">Sales</th>
+            <th style="width:75px">Units</th>
+            <th style="width:70px">AIV</th>
+            <th style="width:70px">AGP %</th>
+            <th style="width:80px">AGP $</th>
+            <th style="width:80px">COGS</th>
+            <th style="width:90px">Allowances</th>
+            <th style="width:80px">Cost</th>
+          </tr></thead>
+          <tbody id="catTableBody">
+            <tr><td colspan="11" style="padding:20px;text-align:center;color:var(--gray-400)">Loading categories&hellip;</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Key Takeaway -->
+    <div class="kt-section">
+      <button class="btn-ai" id="ktBtn" onclick="VendorDetail.generateTakeaway()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" style="flex-shrink:0"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        Generate Key Takeaway
+      </button>
+      <div id="ktBox">
+        <div class="kt-box-title">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--blue-600)" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          Key Takeaway
+        </div>
+        <div id="ktText"></div>
+      </div>
+    </div>
+
+    <!-- NCRC Panel (hidden until category selected) -->
+    <div id="ncrcSection" style="display:none">
+      <div class="ncrc-section">
+        <div class="ncrc-breadcrumb" id="ncrcBreadcrumb"></div>
+        <div class="ncrc-title">NCRC List</div>
+        <div class="diag-tabs" id="diagTabs">
+          <button class="diag-tab active" data-filter="all" onclick="VendorDetail.setDiagFilter('all',this)">All <span class="tab-count" id="tabAll">0</span></button>
+          <button class="diag-tab ci" data-filter="cost_inflation" onclick="VendorDetail.setDiagFilter('cost_inflation',this)">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
+            Cost Inflation <span class="tab-count" id="tabCI">0</span>
+          </button>
+          <button class="diag-tab uf" data-filter="underfunded" onclick="VendorDetail.setDiagFilter('underfunded',this)">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+            Underfunded <span class="tab-count" id="tabUF">0</span>
+          </button>
+          <button class="diag-tab of" data-filter="overfunded" onclick="VendorDetail.setDiagFilter('overfunded',this)">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            Overfunded <span class="tab-count" id="tabOF">0</span>
+          </button>
+          <button class="diag-tab ds" data-filter="declining_support" onclick="VendorDetail.setDiagFilter('declining_support',this)">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>
+            Declining Support <span class="tab-count" id="tabDS">0</span>
+          </button>
+          <button class="diag-tab de" data-filter="distribution_expansion" onclick="VendorDetail.setDiagFilter('distribution_expansion',this)">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            Dist. Expansion <span class="tab-count" id="tabDE">0</span>
+          </button>
+        </div>
+        <div class="diag-desc ci" id="descCI">Items where cost inflation exceeds 5% or funding change is negative — cost increases have not been offset by retail or funding adjustments.</div>
+        <div class="diag-desc uf" id="descUF">Items where spend rate falls below 25%, indicating insufficient vendor funding to support category investment.</div>
+        <div class="diag-desc of" id="descOF">Items where funding efficiency exceeds 1.2× or coverage ratio surpasses 80% — excess funding relative to velocity and margin.</div>
+        <div class="diag-desc ds" id="descDS">Items where vendor allowance, promo frequency, or fill rate are declining year-over-year, signalling reduced vendor commitment.</div>
+        <div class="diag-desc de" id="descDE">Items with 5+ UPCs and unit growth above 10% — active distribution expansion requiring proactive space and inventory support.</div>
+        <div class="rec-box">
+          <div class="rec-box-title">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--blue-500)" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            Recommended Action <span class="subtitle" id="recSubtitle"></span>
+          </div>
+          <div class="rec-desc" id="recDesc"></div>
+          <div class="rec-list" id="recList"></div>
+        </div>
+        <div class="ncrc-tbl-wrap">
+          <table class="ncrc-table">
+            <thead><tr>
+              <th style="width:28px;text-align:center"></th>
+              <th style="text-align:left;width:18%">NCRC</th>
+              <th style="text-align:left;width:13%">Status</th>
+              <th style="width:9%">Sales</th><th style="width:7%">Units</th>
+              <th style="width:7%">AGP %</th><th style="width:8%">AGP $</th>
+              <th style="width:8%">COGS</th><th style="width:8%">Allowances</th>
+              <th style="width:9%">Cost</th><th style="width:7%">BOG %</th>
+            </tr></thead>
+            <tbody id="ncrcTableBody"></tbody>
+          </table>
+        </div>
+        <div class="ncrc-footer">
+          <span id="ncrcFooterCount"></span>
+          <a onclick="VendorDetail.exportNCRC()">Export Report &rarr;</a>
+        </div>
+      </div>
+    </div>
+
+  </div><!-- /vdContent -->
+</div><!-- /vendorDetailPanel -->
+
+{% else %}
+<div class="section-card" style="text-align:center;padding:60px 24px">
+  <div style="font-size:15px;font-weight:700;color:#475569;margin-bottom:8px">No vendor data available</div>
+  <div style="font-size:13px;color:#94a3b8">Check that <code>vendor_fiscal_data</code> is populated in Databricks for this period.</div>
+</div>
+{% endif %}
+{% endblock %}
+{% block extra_scripts %}
+{% if rows %}
+<script>
+var _vRows      = {{ rows|tojson }};
+var _divName    = "{{ division_name }}";
+var _period     = "{{ period }}";
+var _comparison = "{{ comparison }}";
+var _deptId     = "{{ dept_id }}";
+var _catId      = "{{ cat_id }}";
+{% raw %}
+
+/* ═══════════════════════════════════════════════════════════
+   VENDOR FILTERS — period/comparison header selectors
+   ═══════════════════════════════════════════════════════════ */
+window.VendorFilters = (function(){
+  var COMPS = window.VENDOR_PERIOD_COMPARISONS || {};
+  var CLBLS = window.VENDOR_COMPARISON_LABELS  || {};
+  var CDEFS = window.VENDOR_COMPARISON_DEFAULTS|| {};
+
+  function _buildCompSel(period, current){
+    var sel = document.getElementById('comparisonSelector');
+    if(!sel) return;
+    sel.innerHTML = (COMPS[period]||[]).map(function(v){
+      return '<option value="'+v+'"'+(v===current?' selected':'')+'>'+
+             (CLBLS[v]||v)+'</option>';
+    }).join('');
+  }
+
+  function changePeriod(p){
+    var comp = CDEFS[p] || '';
+    window.location.href = '/vendor?period='+encodeURIComponent(p)+
+      '&comparison='+encodeURIComponent(comp)+
+      '&dept='+encodeURIComponent(_deptId)+
+      '&cat='+encodeURIComponent(_catId);
+  }
+
+  function changeComparison(c){
+    window.location.href = '/vendor?period='+encodeURIComponent(_period)+
+      '&comparison='+encodeURIComponent(c)+
+      '&dept='+encodeURIComponent(_deptId)+
+      '&cat='+encodeURIComponent(_catId);
+  }
+
+  _buildCompSel(_period, _comparison);
+  return { changePeriod: changePeriod, changeComparison: changeComparison };
+})();
+
+
+/* ═══════════════════════════════════════════════════════════
+   VENDOR TABLE
+   ═══════════════════════════════════════════════════════════ */
+window.VendorTable = (function(){
+  var _all = _vRows, _filtered = _vRows.slice();
+  var _sortCol = null, _sortAsc = false;
+  var _search = '', _statusFilter = '';
+
+  var STATUS_CFG = {
+    'Needs Review': { col:'#dc2626', bg:'#fff1f2' },
+    'On Track':     { col:'#16a34a', bg:'#f0fdf4' }
+  };
+
+  var COLS = [
+    { key:'vendor_name',         label:'Vendor',         type:'text',   chg:null },
+    { key:'SALES_P2',            label:'Revenue (CY)',   type:'money',  chg:'SALES_PCT_CHG' },
+    { key:'UNITS_P2',            label:'Units (CY)',     type:'units',  chg:'UNITS_PCT_CHG' },
+    { key:'AGP_PCT_P2',          label:'AGP %',          type:'pct',    chg:null },
+    { key:'AGP_DOLLAR_P2',       label:'AGP $',          type:'money',  chg:'AGP_DOLLAR_PCT_CHG' },
+    { key:'DEADNET_COST_P2',     label:'Cost',           type:'money',  chg:'DEADNET_COST_PCT_CHG' },
+    { key:'TOTAL_ALLOWANCES_P2', label:'Allowances',     type:'money',  chg:'TOTAL_ALLOWANCES_PCT_CHG' },
+    { key:'status',              label:'Status',         type:'status', chg:null }
+  ];
+
+  function fmt(v,type){
+    if(v===null||v===undefined||v===''||isNaN(parseFloat(v))) return '\u2014';
+    v=parseFloat(v);
+    if(type==='pct')   return v.toFixed(2)+'%';
+    if(type==='num')   return Math.round(v).toLocaleString();
+    if(type==='units'){ 
+      var a=Math.abs(v); 
+      if(a>=1e6) return (v/1e6).toFixed(2)+'M';
+      if(a>=1e3) return (v/1e3).toFixed(1)+'K';
+      return Math.round(v).toLocaleString(); 
+    }
+    if(type==='money'){ 
+      var a=Math.abs(v); 
+      if(a>=1e9) return '$'+(v/1e9).toFixed(2)+'B';
+      if(a>=1e6) return '$'+(v/1e6).toFixed(2)+'M';
+      if(a>=1e3) return '$'+(v/1e3).toFixed(1)+'K';
+      return '$'+v.toFixed(0); 
+    }
+    return String(v);
+  }
+  function _esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+
+  function _applyFilters(){
+    _filtered = _all.filter(function(r){
+      if(_search && !(r.vendor_name||'').toLowerCase().includes(_search.toLowerCase())) return false;
+      if(_statusFilter && r.status !== _statusFilter) return false;
+      return true;
+    });
+    _updateFilterBar(); _render();
+  }
+
+  function _updateFilterBar(){
+    var bar = document.getElementById('vendorFilterBar');
+    var sub = document.getElementById('vendorCountSub');
+    if(sub) sub.textContent = 'Sorted by attention score \u00b7 click a row to explore \u00b7 '+_filtered.length+' vendors';
+    if(!bar) return;
+    var active = [];
+    if(_search)      active.push('<span>Search: "'+_esc(_search)+'" <span onclick="VendorTable.clearSearch()" style="cursor:pointer;margin-left:3px">\u00d7</span></span>');
+    if(_statusFilter)active.push('<span>Status: '+_statusFilter+' <span onclick="VendorTable.clearStatus()" style="cursor:pointer;margin-left:3px">\u00d7</span></span>');
+    bar.style.display = active.length ? 'flex' : 'none';
+    bar.innerHTML = active.length ? '<span style="font-weight:700">Filters:</span> '+active.join(' ') : '';
+  }
+
+  function search(val)       { _search = val||''; _applyFilters(); }
+  function clearSearch()     { _search=''; document.getElementById('vendorSearch').value=''; _applyFilters(); }
+  function filterStatus(val) { _statusFilter = val||''; _applyFilters(); }
+  function clearStatus()     { _statusFilter=''; document.getElementById('vendorStatusFilter').value=''; _applyFilters(); }
+
+  function sortCol(idx){
+    if(_sortCol===idx) _sortAsc=!_sortAsc; else{ _sortCol=idx; _sortAsc=idx===0; }
+    _render();
+  }
+
+  function _render(){
+    var rows = _filtered.slice();
+    if(_sortCol !== null){
+      var col = COLS[_sortCol]; var isText = (_sortCol===0);
+      rows.sort(function(a,b){
+        var av = isText?(a[col.key]||'').toString():parseFloat(a[col.key])||0;
+        var bv = isText?(b[col.key]||'').toString():parseFloat(b[col.key])||0;
+        return _sortAsc ? (isText?av.localeCompare(bv):av-bv) : (isText?bv.localeCompare(av):bv-av);
+      });
+    }
+
+    var thS = 'padding:9px 12px;font-size:9.5px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.05em;border-bottom:1.5px solid #e2e8f0;cursor:pointer;user-select:none;white-space:nowrap;background:#f8fafc';
+    var thead = document.getElementById('vendorHead');
+    if(thead) thead.innerHTML = '<tr>'+COLS.map(function(c,i){
+      var arr = _sortCol===i ? (_sortAsc?'\u2191':'\u2193') : '\u21c5';
+      return '<th onclick="VendorTable.sortCol('+i+')" style="'+thS+';text-align:'+(i===0?'left':'right')+'">'+
+             c.label+' <span style="color:#94a3b8;font-size:8px">'+arr+'</span></th>';
+    }).join('')+'</tr>';
+
+    var tbody = document.getElementById('vendorBody');
+    if(!tbody) return;
+    if(!rows.length){
+      tbody.innerHTML = '<tr><td colspan="'+COLS.length+'" style="padding:32px;text-align:center;color:#94a3b8">No vendors match current filters.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = rows.map(function(r,ri){
+      var bg = ri%2===0 ? '#fff' : '#f8fafc';
+      var sc = STATUS_CFG[r.status] || { col:'#94a3b8', bg:'#f8fafc' };
+      var vn = _esc(r.vendor_name||'');
+      return '<tr class="vendor-row" onclick="VendorDetail.open(\''+vn+'\',this)">'+
+        COLS.map(function(c,ci){
+          var align = ci===0 ? 'left' : 'right';
+          var td = 'padding:9px 12px;border-bottom:1px solid #f1f5f9;text-align:'+align+';background:'+bg;
+          if(ci===0) return '<td style="'+td+';min-width:160px"><div style="font-weight:600;color:#0f172a;font-size:12px">'+vn+'</div>'+
+            '<div style="font-size:10px;color:#94a3b8;margin-top:1px">'+((r.ncrc_total||0)+' NCRCs')+'</div></td>';
+          if(c.type==='status') return '<td style="'+td+'"><span style="padding:3px 9px;border-radius:99px;font-size:10px;font-weight:700;color:'+sc.col+';background:'+sc.bg+'">'+_esc(r.status||'')+'</span></td>';
+          var v = r[c.key];
+          var chgVal = c.chg ? parseFloat(r[c.chg]) : null;
+          var dEl = '';
+          if(chgVal!==null && !isNaN(chgVal)){
+            var pos = chgVal>=0; var cc = pos?'#16a34a':'#dc2626';
+            dEl = '<div style="font-size:9.5px;font-weight:600;color:'+cc+'">'+(pos?'\u25b2 +':'\u25bc ')+Math.abs(chgVal).toFixed(1)+'%</div>';
+          }
+          return '<td style="'+td+'"><div style="font-weight:600;color:#0f172a;font-size:12px">'+fmt(v,c.type)+'</div>'+dEl+'</td>';
+        }).join('')+'</tr>';
+    }).join('');
+
+    var tfoot = document.getElementById('vendorFoot');
+    if(tfoot){
+      tfoot.innerHTML = '<tr style="background:#f8fafc;border-top:1.5px solid #e2e8f0">'+
+        '<td style="padding:9px 12px;font-size:10px;font-weight:700;color:#64748b">TOTAL / AVG ('+rows.length+' vendors)</td>'+
+        COLS.slice(1).map(function(c){
+          if(c.type==='status'||c.type==='text') return '<td></td>';
+          var vals = rows.map(function(r){ return parseFloat(r[c.key]); }).filter(function(v){ return !isNaN(v)&&v!==0; });
+          if(!vals.length) return '<td style="padding:9px 12px;text-align:right">\u2014</td>';
+          var isAvg = c.type==='pct';
+          var agg = isAvg ? vals.reduce(function(a,b){return a+b;},0)/vals.length : vals.reduce(function(a,b){return a+b;},0);
+          return '<td style="padding:9px 12px;text-align:right;font-size:11px;font-weight:700;color:#0f172a">'+fmt(agg,c.type)+'</td>';
+        }).join('')+'</tr>';
+    }
+  }
+
+  function exportCSV(){
+    var h = COLS.map(function(c){ return '"'+c.label+'"'; }).join(',');
+    var csv = h+'\n'+_filtered.map(function(r){
+      return COLS.map(function(c){ var v=r[c.key]; return '"'+(v!=null?String(v).replace(/"/g,'""'):'')+'\"'; }).join(',');
+    }).join('\n');
+    var a = document.createElement('a');
+    a.href = 'data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
+    a.download = 'vendor_insights.csv'; a.click();
+  }
+
+  _render();
+  KPI.renderFromRows('kpiGrid', _all, _divName+' \u2014 Vendor Performance');
+  if(window.chatbot) chatbot.setContext('Vendor Insights: '+_vRows.length+' vendors. Period: '+_period+'.');
+  return { search:search, clearSearch:clearSearch, filterStatus:filterStatus, clearStatus:clearStatus, sortCol:sortCol, exportCSV:exportCSV };
+})();
+
+
+/* ═══════════════════════════════════════════════════════════
+   VENDOR DETAIL
+   ═══════════════════════════════════════════════════════════ */
+window.VendorDetail = (function(){
+  var _data        = null;   /* vendor-level /api/vendor/detail response */
+  var _cats        = [];     /* /api/vendor/categories response */
+  var _activeFilter= 'all';
+  var _allMetrics  = null;   /* vendor-level metrics for FM scope toggle */
+  var _selectedCatId   = null;
+  var _expandedId      = null;
+  var _charts      = {};     /* rowKey → Chart.js instance or '__data' payload */
+
+  /* ── Format helpers ─────────────────────────────────────── */
+  function _f$(v,dec){
+    if(v==null||isNaN(parseFloat(v))) return '\u2014';
+    v=parseFloat(v); dec=dec||0; var a=Math.abs(v);
+    if(a>=1e9) return '$'+(v/1e9).toFixed(2)+'B';
+    if(a>=1e6) return '$'+(v/1e6).toFixed(2)+'M';
+    if(a>=1e3) return '$'+(v/1e3).toFixed(1)+'K';
+    return '$'+v.toFixed(dec);
+  }
+  
+  function _fN(v){
+    if(v==null||isNaN(parseFloat(v))) return '\u2014';
+    v=parseFloat(v); var a=Math.abs(v);
+    if(a>=1e6) return (v/1e6).toFixed(2)+'M';
+    if(a>=1e3) return (v/1e3).toFixed(1)+'K';
+    return Math.round(v).toLocaleString();
+  }
+  function _fP(v){ if(v==null||isNaN(parseFloat(v))) return '\u2014'; return parseFloat(v).toFixed(1)+'%'; }
+  function _chg(v,ispp){
+    if(v==null||isNaN(parseFloat(v))) return '<div class="fm-chg">\u2014</div>';
+    v=parseFloat(v); var cls=v>=0?'up':'dn'; var sign=v>=0?'+':'';
+    return '<div class="fm-chg '+cls+'">'+sign+v.toFixed(1)+(ispp?'pp':'%')+'</div>';
+  }
+  function _ntCell(cy,ly,chg,fmtFn,ispp){
+    var up=parseFloat(chg||0)>=0;
+    var chgHtml=chg!=null&&!isNaN(parseFloat(chg))?
+      '<div class="nt-chg '+(up?'up':'dn')+'">'+(up?'+':'')+parseFloat(chg).toFixed(1)+(ispp?'pp':'%')+'</div>':'';
+    return '<td><div class="nt-cy">'+fmtFn(cy)+'</div><div class="nt-ly">'+fmtFn(ly)+'</div>'+chgHtml+'</td>';
+  }
+  function _esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+  /* ── Open vendor ────────────────────────────────────────── */
+  function open(vendorName, rowEl){
+    document.querySelectorAll('.vendor-row').forEach(function(r){ r.classList.remove('selected'); });
+    if(rowEl) rowEl.classList.add('selected');
+    var panel = document.getElementById('vendorDetailPanel');
+    panel.classList.add('visible');
+    document.getElementById('vdLoading').style.display = 'flex';
+    document.getElementById('vdContent').style.display = 'none';
+    document.getElementById('ktBox').classList.remove('visible');
+    document.getElementById('ncrcSection').style.display = 'none';
+    _data = null; _cats = []; _selectedCatId = null; _expandedId = null;
+    setTimeout(function(){ panel.scrollIntoView({behavior:'smooth',block:'start'}); }, 80);
+
+    /* Fetch detail and categories in parallel */
+    var detailUrl = '/api/vendor/detail?vendor='+encodeURIComponent(vendorName)+
+      '&period='+encodeURIComponent(_period)+'&comparison='+encodeURIComponent(_comparison)+
+      '&dept_id='+encodeURIComponent(_deptId);
+    var catUrl = '/api/vendor/categories?vendor='+encodeURIComponent(vendorName)+
+      '&period='+encodeURIComponent(_period)+'&comparison='+encodeURIComponent(_comparison)+
+      '&dept_id='+encodeURIComponent(_deptId);
+
+    Promise.all([
+      fetch(detailUrl).then(function(r){ return r.json(); }),
+      fetch(catUrl).then(function(r){ return r.json(); })
+    ]).then(function(results){
+      _data = results[0]; _cats = results[1].categories||[];
+      _allMetrics = _data.metrics||{};
+        _renderDetail(_data);
+      _renderCatTable(_cats);
+    }).catch(function(e){
+      document.getElementById('vdLoading').innerHTML = '<span style="color:#dc2626">Error loading vendor: '+_esc(e.message)+'</span>';
+    });
+  }
+
+  function close(){
+    document.getElementById('vendorDetailPanel').classList.remove('visible');
+    document.querySelectorAll('.vendor-row').forEach(function(r){ r.classList.remove('selected'); });
+    _data = null; _cats = []; _selectedCatId = null; _expandedId = null;
+    Object.keys(_charts).forEach(function(k){ if(_charts[k]&&_charts[k].destroy) _charts[k].destroy(); });
+    _charts = {};
+  }
+
+  /* ── Render header + FM ─────────────────────────────────── */
+  function _renderDetail(d){
+    document.getElementById('vdName').textContent = d.vendor_name;
+    var badge = document.getElementById('vdStatusBadge');
+    badge.className = 'vd-status-badge '+(d.status==='Needs Review'?'needs-review':'on-track');
+    badge.innerHTML = '<span style="width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block"></span> '+d.status;
+    document.getElementById('vdNcrcImpacted').textContent = d.ncrc_impacted;
+    document.getElementById('vdNcrcTotal').textContent    = d.ncrc_total;
+    document.getElementById('vdCatImpacted').textContent  = d.cat_impacted;
+    document.getElementById('vdCatTotal').textContent     = d.cat_total;
+
+
+    _renderFM(_allMetrics);
+    document.getElementById('catSection').style.display  = '';
+    document.getElementById('ncrcSection').style.display = 'none';
+    document.getElementById('vdLoading').style.display   = 'none';
+    document.getElementById('vdContent').style.display   = 'block';
+  }
+
+
+  /* ── Financial Metrics table ────────────────────────────── */
+  function _renderFM(m){
+    var tbody = document.getElementById('fmBody'); if(!tbody) return;
+    /* Period dates come from module-level _data.period_dates */
+    var pd = (_data && _data.period_dates) || {};
+    var p2lbl = pd.p2_start&&pd.p2_end ? pd.p2_start+' \u2013 '+pd.p2_end : 'CY';
+    var p1lbl = pd.p1_start&&pd.p1_end ? pd.p1_start+' \u2013 '+pd.p1_end : 'LY';
+    var agpChg = m.AGP_PCT_CHG;
+    var bogChg = m.BOG_PCT_CHG;
+    var mdPctChg  = (m.MARKDOWN_PCT_P2!=null&&m.MARKDOWN_PCT_P1!=null) ? m.MARKDOWN_PCT_P2-m.MARKDOWN_PCT_P1 : null;
+    var mdCovChg  = (m.MD_COVERAGE_P2!=null&&m.MD_COVERAGE_P1!=null)   ? m.MD_COVERAGE_P2-m.MD_COVERAGE_P1   : null;
+    tbody.innerHTML = [
+      '<tr>',
+        '<td><div class="fm-row-label" title="'+_esc(p2lbl)+'">'+_esc(p2lbl.length>16?p2lbl.substring(0,14)+'\u2026':p2lbl)+'</div></td>',
+        '<td><div class="fm-cy">'+_f$(m.SALES_P2)+'</div></td>',
+        '<td><div class="fm-cy">'+_fN(m.UNITS_P2)+'</div></td>',
+        '<td><div class="fm-cy">'+_f$(m.AIV_P2,2)+'</div></td>',
+        '<td><div class="fm-cy">'+_fP(m.AGP_PCT_P2)+'</div></td>',
+        '<td><div class="fm-cy">'+_f$(m.AGP_AMT_P2)+'</div></td>',
+        '<td><div class="fm-cy">'+_f$(m.COGS_P2)+'</div></td>',
+        '<td><div class="fm-cy">'+_f$(m.ALLOW_P2)+'</div></td>',
+        '<td><div class="fm-cy">'+_f$(m.DEADNET_P2)+'</div></td>',
+        '<td><div class="fm-cy">'+_fP(m.BOG_P2)+'</div></td>',
+        '<td><div class="fm-cy">'+_fP(m.MARKDOWN_PCT_P2)+'</div></td>',
+        '<td><div class="fm-cy">'+_fP(m.MD_COVERAGE_P2)+'</div></td>',
+      '</tr><tr>',
+        '<td><div class="fm-row-label" title="'+_esc(p1lbl)+'">'+_esc(p1lbl.length>16?p1lbl.substring(0,14)+'\u2026':p1lbl)+'</div></td>',
+        '<td><div class="fm-ly">'+_f$(m.SALES_P1)+'</div></td>',
+        '<td><div class="fm-ly">'+_fN(m.UNITS_P1)+'</div></td>',
+        '<td><div class="fm-ly">'+_f$(m.AIV_P1,2)+'</div></td>',
+        '<td><div class="fm-ly">'+_fP(m.AGP_PCT_P1)+'</div></td>',
+        '<td><div class="fm-ly">'+_f$(m.AGP_AMT_P1)+'</div></td>',
+        '<td><div class="fm-ly">'+_f$(m.COGS_P1)+'</div></td>',
+        '<td><div class="fm-ly">'+_f$(m.ALLOW_P1)+'</div></td>',
+        '<td><div class="fm-ly">'+_f$(m.DEADNET_P1)+'</div></td>',
+        '<td><div class="fm-ly">\u2014</div></td>',
+        '<td><div class="fm-ly">'+_fP(m.MARKDOWN_PCT_P1)+'</div></td>',
+        '<td><div class="fm-ly">'+_fP(m.MD_COVERAGE_P1)+'</div></td>',
+      '</tr><tr>',
+        '<td><div class="fm-row-label">CHG</div></td>',
+        '<td>'+_chg(m.SALES_PCT_CHG,   false)+'</td>',
+        '<td>'+_chg(m.UNITS_PCT_CHG,   false)+'</td>',
+        '<td>'+_chg(m.AIV_PCT_CHG,     false)+'</td>',
+        '<td>'+_chg(agpChg,            true )+'</td>',
+        '<td>'+_chg(m.AGP_AMT_PCT_CHG, false)+'</td>',
+        '<td>'+_chg(m.COGS_PCT_CHG,    false)+'</td>',
+        '<td>'+_chg(m.ALLOW_PCT_CHG,   false)+'</td>',
+        '<td>'+_chg(m.DEADNET_PCT_CHG, false)+'</td>',
+        '<td>'+_chg(bogChg,            true )+'</td>',
+        '<td>'+_chg(mdPctChg,          true )+'</td>',
+        '<td>'+_chg(mdCovChg,          true )+'</td>',
+      '</tr>'
+    ].join('');
+  }
+
+  /* ── Category table ─────────────────────────────────────── */
+  function _renderCatTable(cats){
+    var tbody = document.getElementById('catTableBody'); if(!tbody) return;
+    if(!cats.length){
+      tbody.innerHTML = '<tr><td colspan="11" style="padding:20px;text-align:center;color:#94a3b8">No category data available.</td></tr>';
+      return;
+    }
+
+    function _cc(cy,ly,chg,fmtFn,ispp){
+      var up = parseFloat(chg||0) >= 0;
+      var chgHtml = chg!=null&&!isNaN(parseFloat(chg)) ?
+        '<div class="nt-chg '+(up?'up':'dn')+'">'+(up?'+':'')+parseFloat(chg).toFixed(1)+(ispp?'pp':'%')+'</div>' : '';
+      return '<td><div class="nt-cy">'+fmtFn(cy)+'</div><div class="nt-ly">'+fmtFn(ly)+'</div>'+chgHtml+'</td>';
+    }
+
+    function _sum(k){ return cats.reduce(function(a,c){ return a+(parseFloat(c[k])||0); }, 0); }
+    function _pchg(p2,p1){ return p1&&p1!==0 ? (p2-p1)/Math.abs(p1)*100 : null; }
+
+    var rowsHtml = cats.map(function(c){
+      var badge = c.is_healthy ?
+        '<span class="health-badge-ok"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg> On Track</span>' :
+        '<span class="health-badge-nr"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg> Needs Review</span>';
+      var deptInfo = c.dept_name ? '<div style="font-size:9.5px;color:var(--gray-400);margin-top:1px">'+_esc(c.dept_name)+'</div>' : '';
+      var cid = _esc(c.category_id||''); var cnm = _esc(c.category_name||''); var did = _esc(c.dept_id||'');
+      return '<tr class="cat-row" onclick="VendorDetail.selectCategory(\''+cid+'\',\''+cnm+'\',this,\''+did+'\')">'+
+        '<td><div style="font-weight:600;color:var(--gray-900);font-size:11.5px">'+cnm+'</div>'+deptInfo+'</td>'+
+        '<td>'+badge+'</td>'+
+        '<td style="text-align:right;font-weight:700;color:var(--gray-700)">'+c.ncrc_count+'</td>'+
+        _cc(c.SALES_P2,   c.SALES_P1,   c.SALES_PCT_CHG,   _f$,false)+
+        _cc(c.UNITS_P2,   c.UNITS_P1,   c.UNITS_PCT_CHG,   _fN,false)+
+        _cc(c.AIV_P2,     c.AIV_P1,     c.AIV_PCT_CHG,     function(v){return _f$(v,2);},false)+
+        _cc(c.AGP_PCT_P2, c.AGP_PCT_P1, c.AGP_PCT_CHG,     _fP,true)+
+        _cc(c.AGP_AMT_P2, c.AGP_AMT_P1, c.AGP_AMT_PCT_CHG, _f$,false)+
+        _cc(c.COGS_P2,    c.COGS_P1,    c.COGS_PCT_CHG,    _f$,false)+
+        _cc(c.ALLOW_P2,   c.ALLOW_P1,   c.ALLOW_PCT_CHG,   _f$,false)+
+        _cc(c.DEADNET_P2, c.DEADNET_P1, c.DEADNET_PCT_CHG, _f$,false)+
+      '</tr>';
+    }).join('');
+
+    /* Total row */
+    var tS2=_sum('SALES_P2'),tS1=_sum('SALES_P1'),tU2=_sum('UNITS_P2'),tU1=_sum('UNITS_P1');
+    var tA2=_sum('AGP_AMT_P2'),tA1=_sum('AGP_AMT_P1'),tC2=_sum('COGS_P2'),tC1=_sum('COGS_P1');
+    var tAl2=_sum('ALLOW_P2'),tAl1=_sum('ALLOW_P1'),tD2=_sum('DEADNET_P2'),tD1=_sum('DEADNET_P1');
+    var tPct = tS2>0 ? tA2/tS2*100 : 0;
+    function _cc2(p2,p1,fmtFn,ispp){
+      var chg=_pchg(p2,p1); var up=(chg||0)>=0;
+      var chgHtml=chg!=null?'<div class="nt-chg '+(up?'up':'dn')+'">'+(up?'+':'')+chg.toFixed(1)+(ispp?'pp':'%')+'</div>':'';
+      return '<td><div class="nt-cy">'+fmtFn(p2)+'</div><div class="nt-ly">'+fmtFn(p1)+'</div>'+chgHtml+'</td>';
+    }
+    var totalRow = '<tr style="background:var(--gray-50);border-top:2px solid var(--gray-200);font-weight:700">'+
+      '<td colspan="2" style="padding:7px 8px;font-size:11px;font-weight:700;color:var(--gray-700)">TOTAL</td>'+
+      '<td style="text-align:right;padding:7px 8px;font-size:11px;font-weight:700">'+_sum('ncrc_count')+'</td>'+
+      _cc2(tS2,tS1,_f$,false)+_cc2(tU2,tU1,_fN,false)+
+      '<td><div class="nt-cy">\u2014</div></td>'+
+      '<td><div class="nt-cy">'+_fP(tPct)+'</div></td>'+
+      _cc2(tA2,tA1,_f$,false)+_cc2(tC2,tC1,_f$,false)+
+      _cc2(tAl2,tAl1,_f$,false)+_cc2(tD2,tD1,_f$,false)+'</tr>';
+
+    tbody.innerHTML = rowsHtml + totalRow;
+  }
+
+  /* ── Select category → fetch NCRCs ─────────────────────── */
+  function selectCategory(catId, catName, rowEl, deptId){
+    _selectedCatId = catId;
+    _expandedId = null;
+    var catData = (_cats||[]).find(function(c){ return c.category_id===catId && (c.dept_id||'')===(deptId||''); })
+               || (_cats||[]).find(function(c){ return c.category_id===catId; });
+    var isHealthy = catData ? catData.is_healthy : true;
+
+    document.querySelectorAll('.cat-row').forEach(function(r){ r.style.background=''; });
+    if(rowEl) rowEl.style.background = '#eff6ff';
+
+    /* Build breadcrumb */
+    var bc = document.getElementById('ncrcBreadcrumb');
+    if(bc){
+      var deptLabel = (catData&&catData.dept_name) ? catData.dept_name : (deptId?'Department '+deptId:'');
+      var badgeCls  = isHealthy ? 'health-badge-ok' : 'health-badge-nr';
+      var badgeTxt  = isHealthy ? 'On Track' : 'Needs Review';
+      bc.innerHTML =
+        '<span class="bc-arrow">&rsaquo;</span>'+
+        '<span class="bc-cat">'+_esc(catName)+'</span>'+
+        (deptLabel?'<span class="bc-dept">'+_esc(deptLabel)+'</span>':'')+
+        '<span class="'+badgeCls+'" style="font-size:10px;padding:2px 8px">'+badgeTxt+'</span>'+
+        '<span class="bc-back" onclick="VendorDetail.clearCategory()">\u2190 All Categories</span>';
+    }
+
+    /* Reset diag state */
+    document.getElementById('ktBox').classList.remove('visible');
+    _activeFilter = 'all';
+    document.querySelectorAll('.diag-tab').forEach(function(t){ t.classList.toggle('active', t.dataset.filter==='all'); });
+    _hideDescs();
+
+    /* Show NCRC section with loading spinner */
+    document.getElementById('ncrcSection').style.display = '';
+    document.getElementById('catSection').style.display  = 'none';
+    document.getElementById('ncrcTableBody').innerHTML =
+      '<tr><td colspan="11" style="padding:24px;text-align:center;color:#94a3b8">'+
+      '<div style="display:inline-flex;align-items:center;gap:8px"><div class="kt-spinner"></div> Loading NCRCs\u2026</div></td></tr>';
+
+    setTimeout(function(){ document.getElementById('ncrcSection').scrollIntoView({behavior:'smooth',block:'start'}); }, 80);
+
+    /* Fetch category-specific detail (NCRCs + flags for this category) */
+    fetch('/api/vendor/detail?vendor='+encodeURIComponent(_data.vendor_name)+
+          '&period='+encodeURIComponent(_period)+'&comparison='+encodeURIComponent(_comparison)+
+          '&category_id='+encodeURIComponent(catId)+
+          '&dept_id='+encodeURIComponent(deptId||_deptId))
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        if(isHealthy){ d.recommendations={}; d.vendor_rec={headline:'This category is on track. No immediate actions required.',actions:''}; }
+        var c = d.ncrc_counts||{};
+        document.getElementById('tabAll').textContent = d.ncrc_total;
+        document.getElementById('tabCI').textContent  = c.cost_inflation||0;
+        document.getElementById('tabUF').textContent  = c.underfunded||0;
+        document.getElementById('tabOF').textContent  = c.overfunded||0;
+        document.getElementById('tabDS').textContent  = c.declining_support||0;
+        document.getElementById('tabDE').textContent  = c.distribution_expansion||0;
+        /* Stash on _data for rec/ncrc access */
+        _data._catData = d;
+        _renderRec('all', d);
+        _renderNcrc(d.ncrc_rows||[], 'all');
+      })
+      .catch(function(e){
+        document.getElementById('ncrcTableBody').innerHTML =
+          '<tr><td colspan="11" style="padding:24px;text-align:center;color:#dc2626">Error: '+_esc(e.message)+'</td></tr>';
+      });
+  }
+
+  function clearCategory(){
+    _selectedCatId = null; _expandedId = null;
+    document.getElementById('ncrcSection').style.display = 'none';
+    document.getElementById('catSection').style.display  = '';
+    document.querySelectorAll('.cat-row').forEach(function(r){ r.style.background=''; });
+    document.getElementById('ktBox').classList.remove('visible');
+    delete _data._catData;
+  }
+
+  /* ── Active data helpers ────────────────────────────────── */
+  function _activeNcrcRows(){ return (_data&&_data._catData&&_data._catData.ncrc_rows)||(_data&&_data.ncrc_rows)||[]; }
+  function _activeRecData(){  return (_data&&_data._catData)||_data; }
+
+  /* ── Diag filter tabs ───────────────────────────────────── */
+  function setDiagFilter(filter, btnEl){
+    _activeFilter = filter;
+    document.querySelectorAll('.diag-tab').forEach(function(t){ t.classList.toggle('active', t.dataset.filter===filter); });
+    _hideDescs();
+    var descMap = {cost_inflation:'descCI',underfunded:'descUF',overfunded:'descOF',declining_support:'descDS',distribution_expansion:'descDE'};
+    if(filter!=='all' && descMap[filter]){ var el=document.getElementById(descMap[filter]); if(el) el.classList.add('visible'); }
+    if(_expandedId){
+      if(_charts[_expandedId]&&_charts[_expandedId].destroy) _charts[_expandedId].destroy();
+      delete _charts[_expandedId]; delete _charts[_expandedId+'__data'];
+      _expandedId = null;
+    }
+    _renderRec(filter, _activeRecData());
+    _renderNcrc(_activeNcrcRows(), filter);
+  }
+  function _hideDescs(){ ['descCI','descUF','descOF','descDS','descDE'].forEach(function(id){ var el=document.getElementById(id); if(el) el.classList.remove('visible'); }); }
+
+  /* ── Recommended action box ─────────────────────────────── */
+  function _renderRec(filter, d){
+    var headEl = document.getElementById('recSubtitle');
+    var descEl = document.getElementById('recDesc');
+    var listEl = document.getElementById('recList');
+    if(!headEl||!descEl||!listEl) return;
+    var headline='', actions='';
+    var FLAG_LABELS = {cost_inflation:'Cost Inflation',underfunded:'Underfunded',overfunded:'Overfunded',declining_support:'Declining Support',distribution_expansion:'Distribution Expansion'};
+
+    if(filter==='all'){
+      var vr = d.vendor_rec||{};
+      headline = vr.headline||'';
+      actions  = vr.actions||'';
+      if(!headline){
+        var c=d.ncrc_counts||{}, tot=d.ncrc_impacted||0;
+        var issues=[];
+        if(c.cost_inflation)         issues.push('Cost Inflation ('+c.cost_inflation+')');
+        if(c.underfunded)            issues.push('Underfunded ('+c.underfunded+')');
+        if(c.overfunded)             issues.push('Overfunded ('+c.overfunded+')');
+        if(c.declining_support)      issues.push('Declining Support ('+c.declining_support+')');
+        if(c.distribution_expansion) issues.push('Distribution Expansion ('+c.distribution_expansion+')');
+        headline = tot ? 'This vendor has '+tot+' impacted NCRCs across '+issues.length+' flag categories.' : 'No critical issues detected.';
+      }
+    } else {
+      var fr = (d.recommendations||{})[filter]||{};
+      headline = fr.headline||''; actions = fr.actions||'';
+    }
+
+    headEl.textContent = filter!=='all' ? ('\u00b7 '+FLAG_LABELS[filter]) : '';
+    descEl.textContent = headline||'No specific recommendations available.';
+
+    var bullets = [];
+    if(actions){
+      actions.split('\n').forEach(function(line){
+        line = line.trim().replace(/^[-*\u2022]\s*/,'').replace(/^\d+\.\s*/,'').replace(/\*\*([^*]+)\*\*/g,'$1');
+        if(line) bullets.push(line);
+      });
+    }
+    listEl.innerHTML = bullets.map(function(b){
+      return '<div class="rec-item"><span class="rec-arrow">\u2192</span><span>'+_esc(b)+'</span></div>';
+    }).join('') || '<div style="font-size:12px;color:var(--gray-400)">No actions specified.</div>';
+  }
+
+  /* ── NCRC table ─────────────────────────────────────────── */
+  var TAG_ICONS = {
+    cost_inflation:         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>',
+    underfunded:            '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>',
+    overfunded:             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+    declining_support:      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>',
+    distribution_expansion: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>'
+  };
+  var TAG_TIPS = {cost_inflation:'Cost Inflation',underfunded:'Underfunded',overfunded:'Overfunded',declining_support:'Declining Support',distribution_expansion:'Distribution Expansion'};
+  var TAG_CSS  = {cost_inflation:'ci',underfunded:'uf',overfunded:'of',declining_support:'ds',distribution_expansion:'de'};
+
+  function _renderNcrc(rows, filter){
+    var filtered = filter==='all' ? rows : rows.filter(function(r){ return (r.diagnostics||[]).indexOf(filter)!==-1; });
+    var tbody = document.getElementById('ncrcTableBody'); if(!tbody) return;
+    var footer = document.getElementById('ncrcFooterCount');
+    if(footer) footer.textContent = filtered.length+' of '+rows.length+' NCRCs';
+    if(!filtered.length){
+      tbody.innerHTML = '<tr><td colspan="11" style="padding:24px;text-align:center;color:#94a3b8">No NCRCs match the selected filter.</td></tr>';
+      return;
+    }
+    _expandedId = null;
+    var allRows = _activeNcrcRows();
+    var html = '';
+    filtered.forEach(function(r, idx){
+      var rowKey = _esc(r.ncrc_id)+'_'+idx;
+      var absIdx = allRows.indexOf(r);
+      if(absIdx===-1) absIdx = allRows.findIndex(function(x){ return x===r || String(x.ncrc_id)===String(r.ncrc_id); });
+      var isHealthy = (r.diagnostics||[]).length===0;
+      var statusCell = isHealthy ?
+        '<td style="text-align:center"><span title="On Track" style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:#f0fdf4;color:#16a34a">'+
+          '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg></span></td>' :
+        '<td>'+(r.diagnostics||[]).map(function(t){
+          return '<span class="ncrc-tag '+(TAG_CSS[t]||'')+'" title="'+(TAG_TIPS[t]||t)+'" style="width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;border-radius:5px">'+(TAG_ICONS[t]||'')+'</span>';
+        }).join('')+'</td>';
+
+      html += '<tr class="ncrc-data-row" data-row-key="'+rowKey+'" '+
+              'onclick="VendorDetail.toggleNcrcChart(\''+rowKey+'\',\''+_esc(r.ncrc_id)+'\',this,'+absIdx+')">'+
+        '<td class="ncrc-expand-cell">\u203a</td>'+
+        '<td><div class="ncrc-name-cell">'+_esc(r.ncrc_name||r.ncrc_id)+'</div><div class="ncrc-id-cell">#'+_esc(r.ncrc_id)+'</div></td>'+
+        statusCell+
+        _ntCell(r.SALES_P2,  r.SALES_P1,  r.SALES_PCT_CHG,  _f$,false)+
+        _ntCell(r.UNITS_P2,  r.UNITS_P1,  r.UNITS_PCT_CHG,  _fN,false)+
+        _ntCell(r.AGP_PCT_P2,r.AGP_PCT_P1,r.AGP_PCT_CHG,    _fP,true)+
+        _ntCell(r.AGP_AMT_P2,r.AGP_AMT_P1,r.AGP_AMT_PCT_CHG,_f$,false)+
+        _ntCell(r.COGS_P2,   r.COGS_P1,   r.COGS_PCT_CHG,   _f$,false)+
+        _ntCell(r.ALLOW_P2,  r.ALLOW_P1,  r.ALLOW_PCT_CHG,  _f$,false)+
+        _ntCell(r.DEADNET_P2,r.DEADNET_P1,r.DEADNET_PCT_CHG,_f$,false)+
+        _ntCell(r.BOG_PCT_P2,r.BOG_PCT_P1,r.BOG_PCT_CHG,    _fP,true)+
+      '</tr>';
+      html += '<tr class="ncrc-chart-row" id="ncrc-chart-row-'+rowKey+'" style="display:none">'+
+              '<td colspan="11"><div class="ncrc-chart-panel" id="ncrc-panel-'+rowKey+'"></div></td></tr>';
+    });
+    tbody.innerHTML = html;
+  }
+
+  /* ── Toggle NCRC expand ─────────────────────────────────── */
+  function toggleNcrcChart(rowKey, ncrcId, rowEl, rowIdx){
+    var row = document.getElementById('ncrc-chart-row-'+rowKey); if(!row) return;
+    var isOpen = (row.style.display !== 'none');
+    /* Collapse previously open row */
+    if(_expandedId && _expandedId !== rowKey){
+      var oldRow = document.getElementById('ncrc-chart-row-'+_expandedId);
+      if(oldRow) oldRow.style.display = 'none';
+      var oldDR = document.querySelector('.ncrc-data-row[data-row-key="'+_expandedId+'"]');
+      if(oldDR){ oldDR.classList.remove('expanded'); oldDR.querySelector('.ncrc-expand-cell').textContent='\u203a'; }
+      if(_charts[_expandedId]&&_charts[_expandedId].destroy) _charts[_expandedId].destroy();
+      delete _charts[_expandedId]; delete _charts[_expandedId+'__data'];
+    }
+    if(isOpen){
+      row.style.display = 'none'; rowEl.classList.remove('expanded');
+      rowEl.querySelector('.ncrc-expand-cell').textContent = '\u203a';
+      if(_charts[rowKey]&&_charts[rowKey].destroy) _charts[rowKey].destroy();
+      delete _charts[rowKey]; delete _charts[rowKey+'__data'];
+      _expandedId = null;
+    } else {
+      row.style.display = ''; rowEl.classList.add('expanded');
+      rowEl.querySelector('.ncrc-expand-cell').textContent = '\u2304';
+      _expandedId = rowKey;
+      var allRows = _activeNcrcRows();
+      var r = rowIdx!=null ? allRows[rowIdx] : allRows.find(function(x){ return String(x.ncrc_id)===String(ncrcId); });
+      if(r) _buildChartPanel(rowKey, ncrcId, r);
+    }
+  }
+
+  /* ── Build expand panel content ─────────────────────────── */
+  function _buildChartPanel(rowKey, ncrcId, r){
+    var panel = document.getElementById('ncrc-panel-'+rowKey); if(!panel) return;
+
+    /* Driver KPI tiles from drivers_data column in vendor_ncrc_performance */
+    var driversHtml = '';
+    function _isValid(s){ return s&&s.trim()&&s.trim()!=='{}'&&s.trim()!=='null'&&s.trim()!=='None'; }
+
+    /* Insight: prefer NCRC_INSIGHTS from flag_wise, fallback to drivers_explanation */
+    var insightText = '';
+    if(r.insights && Object.values(r.insights).some(_isValid)){
+      insightText = Object.values(r.insights).filter(_isValid).join(' ');
+    } else if(_isValid(r.drivers_explanation||'')){
+      insightText = r.drivers_explanation;
+    }
+
+    var drivers = r.drivers || [];
+    var hasDrivers = drivers.some(function(d){ return d.cy != null; });
+    if(hasDrivers){
+      function _driverCard(d){
+        if(!d || d.cy == null) return '';
+        var cy = d.fmt==='$' ? (Math.abs(d.cy)>=1e3?'$'+(d.cy/1e3).toFixed(1)+'K':'$'+d.cy.toFixed(2)) : String(d.cy);
+        var ly = d.ly!=null ? (d.fmt==='$'?(Math.abs(d.ly)>=1e3?'$'+(d.ly/1e3).toFixed(1)+'K':'$'+d.ly.toFixed(2)):String(d.ly)) : null;
+        var chg = d.chg_pct; var up = chg!=null&&chg>=0;
+        var chgHtml = chg!=null ? '<div class="driver-card-chg '+(up?'up':'dn')+'">'+(up?'\u25b2 +':'\u25bc ')+Math.abs(chg).toFixed(1)+'%</div>' : '';
+        var catHtml = d.vs_cat!=null ? '<div class="driver-card-cat">vs Cat: <span>'+(d.vs_cat>=0?'+':'')+d.vs_cat.toFixed(1)+'%</span></div>' : '';
+        return '<div class="driver-card">'+
+          '<div class="driver-card-label">'+_esc(d.label)+'</div>'+
+          '<div class="driver-card-cy">'+cy+'</div>'+
+          (ly!=null?'<div class="driver-card-ly">LY: '+ly+'</div>':'')+
+          chgHtml+catHtml+'</div>';
+      }
+      driversHtml =
+        '<div class="drivers-section">'+
+          '<div class="drivers-title">'+
+            '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'+
+            ' Drivers</div>'+
+          '<div class="drivers-grid">'+drivers.map(_driverCard).join('')+'</div>'+
+          (insightText?'<div class="drivers-insight"><div class="drivers-insight-label">Insight</div>'+_esc(insightText)+'</div>':'')+
+        '</div>';
+    } else if(insightText){
+      driversHtml = '<div class="drivers-section">'+
+        '<div class="drivers-insight"><div class="drivers-insight-label">Insight</div>'+_esc(insightText)+'</div>'+
+        '</div>';
+    }
+
+    /* Chart header + metric tabs */
+    var ncrcLabel = _esc(r.ncrc_name||r.ncrc_id);
+    panel.innerHTML = driversHtml+
+      '<div class="ncp-header">'+
+        '<div>'+
+          '<div class="ncp-title">'+ncrcLabel+' \u2014 Weekly Trend</div>'+
+          '<div style="font-size:10.5px;color:var(--gray-400);margin-top:2px" id="ncp-years-'+rowKey+'">Loading\u2026</div>'+
+        '</div>'+
+        '<div class="ncp-metric-tabs" id="ncp-tabs-'+rowKey+'">'+
+          ['NET_AMT:Sales','ITEM_QTY:Units','AGP_RATE:AGP %','AGP_AMT:AGP $',
+           'COST_OF_GOODS_AMT:COGS','TOTAL_ALLOWANCES:Allowances',
+           'DEAD_NET_COST:Dead Net','TOTAL_MARKDOWN_AMT:Markdown',
+           'BOG_PERC:BOG %','AIV:AIV'].map(function(s,i){
+            var parts=s.split(':'), metric=parts[0], label=parts[1];
+            return '<button class="ncp-tab'+(i===0?' active':'')+'" data-metric="'+metric+'" '+
+              'onclick="VendorDetail.switchMetric(\''+rowKey+'\',\''+metric+'\',this)">'+label+'</button>';
+          }).join('')+
+        '</div>'+
+      '</div>'+
+      '<div class="ncp-chart-wrap" id="ncp-chart-wrap-'+rowKey+'">'+
+        '<div style="display:flex;align-items:center;justify-content:center;height:200px;gap:10px;color:var(--gray-400)">'+
+          '<div class="kt-spinner"></div> Loading weekly data\u2026</div></div>'+
+      '<div class="chart-stats-row" id="ncp-stats-'+rowKey+'"></div>';
+
+    /* Fetch weekly trend */
+    var pd = (_data&&_data.period_dates)||{};
+    var chartCatId = (r&&r.category_id)||_selectedCatId||'';
+    var url = '/api/vendor/ncrc-trend?vendor='+encodeURIComponent(_data.vendor_name)+
+      '&ncrc_id='+encodeURIComponent(ncrcId)+
+      '&period='+encodeURIComponent(_period)+
+      '&comparison='+encodeURIComponent(_comparison)+
+      (_deptId?'&dept_id='+encodeURIComponent(_deptId):'')+
+      (chartCatId?'&category_id='+encodeURIComponent(chartCatId):'')+
+      (pd.p2_start?'&p2_start='+encodeURIComponent(pd.p2_start):'')+
+      (pd.p2_end?  '&p2_end='+  encodeURIComponent(pd.p2_end):'')+
+      (pd.p1_start?'&p1_start='+encodeURIComponent(pd.p1_start):'')+
+      (pd.p1_end?  '&p1_end='+  encodeURIComponent(pd.p1_end):'');
+
+    fetch(url).then(function(res){ return res.json(); }).then(function(d){
+      if(d.error){ document.getElementById('ncp-chart-wrap-'+rowKey).innerHTML='<div style="padding:40px;text-align:center;color:#dc2626;font-size:12px">'+_esc(d.error)+'</div>'; return; }
+      var hasData = d.labels&&d.labels.length>0&&d.cy&&Object.values(d.cy).some(function(arr){ return arr&&arr.some(function(v){ return v!=null; }); });
+      if(!hasData){
+        var yrEl=document.getElementById('ncp-years-'+rowKey); if(yrEl) yrEl.textContent='No weekly data available';
+        document.getElementById('ncp-chart-wrap-'+rowKey).innerHTML=
+          '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:160px;gap:8px;color:var(--gray-400)">'+
+          '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>'+
+          '<span style="font-size:12px;font-weight:600">No weekly data available for this NCRC</span></div>';
+        return;
+      }
+      _charts[rowKey+'__data'] = d;
+      var yrEl=document.getElementById('ncp-years-'+rowKey);
+      var compLabel = d.comparison&&d.comparison.indexOf('same')>=0 ? 'Same Period LY' : 'Prev Period';
+      if(yrEl) yrEl.textContent = (d.n_weeks?d.n_weeks+' weeks \u00b7 ':'')+'Current vs '+compLabel;
+      _drawLineChart(rowKey, 'NET_AMT', d);
+    }).catch(function(e){
+      document.getElementById('ncp-chart-wrap-'+rowKey).innerHTML='<div style="padding:40px;text-align:center;color:#dc2626;font-size:12px">Failed to load: '+_esc(e.message)+'</div>';
+    });
+  }
+
+  /* ── Draw Chart.js line chart ───────────────────────────── */
+  var METRIC_LABELS = {
+    NET_AMT:'Sales ($)',ITEM_QTY:'Units',AGP_RATE:'AGP %',AGP_AMT:'AGP $',
+    COST_OF_GOODS_AMT:'COGS ($)',TOTAL_ALLOWANCES:'Allowances ($)',
+    DEAD_NET_COST:'Dead Net ($)',TOTAL_MARKDOWN_AMT:'Markdown ($)',
+    BOG_PERC:'BOG %',AIV:'AIV ($)'
+  };
+  var PCT_METRICS = { AGP_RATE:true, BOG_PERC:true };
+
+  function _drawLineChart(rowKey, metric, d){
+    var wrap = document.getElementById('ncp-chart-wrap-'+rowKey); if(!wrap) return;
+    var canvasId = 'ncrc-canvas-'+rowKey;
+    if(!document.getElementById(canvasId)){ wrap.innerHTML='<canvas id="'+canvasId+'"></canvas>'; wrap.style.height='220px'; }
+    if(_charts[rowKey]&&_charts[rowKey].destroy) _charts[rowKey].destroy();
+    var ctx = document.getElementById(canvasId); if(!ctx) return;
+
+    var cyVals = d.cy[metric]||[], lyVals = d.ly[metric]||[];
+    var isPct = !!PCT_METRICS[metric];
+    var cyFwLabels = d.cy_labels||[], lyFwLabels = d.ly_labels||[];
+    var compLabel = d.comparison&&d.comparison.indexOf('same')>=0 ? 'Same Period LY' : 'Prev Period';
+
+    function fmtTick(v){
+      if(v==null) return '';
+      if(isPct) return v.toFixed(1)+'%';
+      var a=Math.abs(v);
+      if(a>=1e6) return '$'+(v/1e6).toFixed(1)+'M';
+      if(a>=1e3) return '$'+(v/1e3).toFixed(1)+'K';
+      return '$'+v.toFixed(0);
+    }
+
+    _charts[rowKey] = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: d.labels,
+        datasets: [
+          { label:'Current Period', data:cyVals,
+            borderColor:'#1d4ed8', backgroundColor:'rgba(29,78,216,0.08)',
+            borderWidth:2.5, pointRadius:2.5, pointHoverRadius:5,
+            pointBackgroundColor:'#1d4ed8', tension:0.35, fill:true, spanGaps:true },
+          { label:compLabel, data:lyVals,
+            borderColor:'#0284c7', backgroundColor:'transparent',
+            borderWidth:2, borderDash:[6,3], pointRadius:2, pointHoverRadius:4,
+            pointBackgroundColor:'#0284c7', tension:0.35, fill:false, spanGaps:true }
+        ]
+      },
+      options:{
+        responsive:true, maintainAspectRatio:false,
+        interaction:{ mode:'index', intersect:false },
+        plugins:{
+          legend:{ position:'bottom', labels:{ font:{family:'DM Sans',size:11}, boxWidth:12, padding:14, color:'#64748b', usePointStyle:true, pointStyleWidth:8 } },
+          tooltip:{
+            backgroundColor:'#fff', titleColor:'#0f172a', bodyColor:'#475569',
+            borderColor:'#e2e8f0', borderWidth:1, padding:10,
+            titleFont:{family:'DM Sans',size:11,weight:'600'}, bodyFont:{family:'DM Sans',size:11},
+            callbacks:{
+              title:function(items){
+                var i=items[0].dataIndex;
+                var cyFw=cyFwLabels[i]||'', lyFw=lyFwLabels[i]||'', rel=d.labels[i]||'';
+                if(cyFw&&lyFw&&cyFw!==lyFw) return rel+' \u00b7 Current: '+cyFw+' | '+compLabel+': '+lyFw;
+                return rel+(cyFw?' ('+cyFw+')':'');
+              },
+              label:function(ctx){ var v=ctx.parsed.y; return ' '+ctx.dataset.label+': '+(v!=null?fmtTick(v):'\u2014'); }
+            }
+          }
+        },
+        scales:{
+          x:{ grid:{color:'rgba(0,0,0,0.04)'}, ticks:{font:{family:'DM Sans',size:9.5},color:'#94a3b8',maxTicksLimit:d.n_weeks<=26?26:13,maxRotation:0} },
+          y:{ grid:{color:'rgba(0,0,0,0.04)'}, ticks:{font:{family:'DM Sans',size:10},color:'#94a3b8',callback:function(v){return fmtTick(v);}} }
+        }
+      }
+    });
+    _renderChartStats(rowKey, cyVals, lyVals, d.cy_year, d.ly_year, fmtTick);
+  }
+
+  function _renderChartStats(rowKey, cyVals, lyVals, cyYear, lyYear, fmtFn){
+    var el = document.getElementById('ncp-stats-'+rowKey); if(!el) return;
+    var valid = function(arr){ return arr.filter(function(v){ return v!=null&&!isNaN(v); }); };
+    var mean  = function(arr){ var v=valid(arr); return v.length?v.reduce(function(a,b){return a+b;},0)/v.length:null; };
+    var cyAvg = mean(cyVals), lyAvg = mean(lyVals);
+    var yoy   = cyAvg!=null&&lyAvg!=null&&lyAvg!==0 ? (cyAvg-lyAvg)/Math.abs(lyAvg)*100 : null;
+    var bestIdx = cyVals.indexOf(Math.max.apply(null, valid(cyVals)));
+    el.innerHTML =
+      '<div class="chart-stat"><div class="chart-stat-label">CY Avg</div><div class="chart-stat-value" style="color:var(--blue-600)">'+(cyAvg!=null?fmtFn(cyAvg):'\u2014')+'</div></div>'+
+      '<div class="chart-stat"><div class="chart-stat-label">LY Avg</div><div class="chart-stat-value" style="color:var(--gray-500)">'+(lyAvg!=null?fmtFn(lyAvg):'\u2014')+'</div></div>'+
+      '<div class="chart-stat"><div class="chart-stat-label">YoY Growth</div><div class="chart-stat-value '+(yoy==null?'':(yoy>=0?'up':'dn'))+'">'+(yoy!=null?(yoy>=0?'+':'')+yoy.toFixed(1)+'%':'\u2014')+'</div></div>'+
+      '<div class="chart-stat"><div class="chart-stat-label">Best Week</div><div class="chart-stat-value">'+(bestIdx>=0?'W'+String(bestIdx+1).padStart(2,'0'):'\u2014')+'</div></div>';
+  }
+
+  /* ── Switch metric tab ──────────────────────────────────── */
+  function switchMetric(rowKey, metric, tabEl){
+    var panel = document.getElementById('ncrc-panel-'+rowKey); if(!panel) return;
+    panel.querySelectorAll('.ncp-tab').forEach(function(t){ t.classList.toggle('active', t.dataset.metric===metric); });
+    var d = _charts[rowKey+'__data'];
+    if(d) _drawLineChart(rowKey, metric, d);
+  }
+
+  /* ── AI Key Takeaway ────────────────────────────────────── */
+  function generateTakeaway(){
+    var src = (_data&&_data._catData)||_data; if(!src) return;
+    var ktBox=document.getElementById('ktBox'), ktText=document.getElementById('ktText'), ktBtn=document.getElementById('ktBtn');
+    ktBox.classList.add('visible');
+    ktText.innerHTML = '<div style="display:flex;align-items:center;gap:8px;color:#64748b"><div class="kt-spinner"></div> Generating analysis\u2026</div>';
+    ktBtn.disabled = true;
+    var params = new URLSearchParams({
+      vendor:  _data.vendor_name, period: _period,
+      metrics: JSON.stringify(src.metrics||_data.metrics||{}),
+      counts:  JSON.stringify(src.ncrc_counts||_data.ncrc_counts||{})
+    });
+    fetch('/api/vendor/takeaway?'+params.toString())
+      .then(function(r){ return r.json(); })
+      .then(function(d){ ktText.textContent=d.takeaway||d.error||'No analysis available.'; ktBtn.disabled=false; })
+      .catch(function(e){ ktText.textContent='Error: '+e.message; ktBtn.disabled=false; });
+  }
+
+  /* ── Export NCRC CSV ────────────────────────────────────── */
+  function exportNCRC(){
+    if(!_data) return;
+    var rows = _activeNcrcRows();
+    var h = ['NCRC','ID','Diagnostics','Sales CY','Sales LY','Sales Chg%','Units CY','Units LY','AGP% CY','AGP$ CY','COGS CY','Allowances CY','Cost CY','BOG% CY'].join(',');
+    var csv = h+'\n'+rows.map(function(r){
+      return ['"'+(r.ncrc_name||'').replace(/"/g,'""')+'"', r.ncrc_id,
+        '"'+(r.diagnostics||[]).join('; ')+'"',
+        r.SALES_P2||'',r.SALES_P1||'',r.SALES_PCT_CHG||'',
+        r.UNITS_P2||'',r.UNITS_P1||'',
+        r.AGP_PCT_P2||'',r.AGP_AMT_P2||'',r.COGS_P2||'',
+        r.ALLOW_P2||'',r.DEADNET_P2||'',r.BOG_PCT_P2||''
+      ].join(',');
+    }).join('\n');
+    var a=document.createElement('a');
+    a.href='data:text/csv;charset=utf-8,'+encodeURIComponent(csv);
+    a.download=(_data.vendor_name||'vendor')+'_ncrc_report.csv'; a.click();
+  }
+
+  return {
+    open:open, close:close,
+    selectCategory:selectCategory, clearCategory:clearCategory,
+    setDiagFilter:setDiagFilter, toggleNcrcChart:toggleNcrcChart,
+    switchMetric:switchMetric, generateTakeaway:generateTakeaway, exportNCRC:exportNCRC
+  };
+})();
+
+if(window.PageLoader) PageLoader.done();
+{% endraw %}
+</script>
+{% else %}
+<script>if(window.PageLoader) PageLoader.done();</script>
+{% endif %}
+{% endblock %}

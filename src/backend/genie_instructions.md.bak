@@ -1,0 +1,234 @@
+# Genie Agent Instructions — Retail Analytics Dashboard
+
+## Purpose
+Use these instructions to **add hints to the user's question** so that Genie generates correct SQL against the retail analytics table.
+
+---
+
+## Tables
+
+### Fact Table
+| Table | Description |
+|---|---|
+| `box_ai_databrick_merch.default.upc_weekly_clean_unmasked` | Weekly UPC-level sales data. Every row = one UPC in one fiscal week. |
+
+---
+
+## Dimension Columns (filter and group by these)
+
+| Column | Description | Example |
+|---|---|---|
+| `DIVISION` | Division name | `'Grocery & Everyday Essentials'` |
+| `DEPARTMENT` | Department name | `'Beverages'` |
+| `CATEGORY` | Category name | `'Carbonated Soft Drinks'` |
+| `CLASS` | Class name | `'Cola'` |
+| `BRAND` | Brand name | `'Coca-Cola'`, `'Sprite'` |
+| `ITEM_DESC` | Item description | `'Coca-Cola Classic Cola, 20 oz bottle'` |
+| `UPC_NBR` | UPC barcode number | `49000042566` |
+| `NATIONAL_COMMON_RETAIL_CD` | NCRC / price group code | |
+| `NATIONAL_COMMON_RETAIL_CD_DSC` | NCRC description | |
+| `COMMON_ITEM_GROUP_CD` | CIG code | |
+| `COMMON_ITEM_GROUP_DSC` | CIG description | |
+| `ASM` | Area Sales Manager | |
+
+---
+
+## Metric Columns — stored inside timeseries_json (use get_json_object)
+
+All metrics are inside the `timeseries_json` column. Always cast to DOUBLE.
+
+| Metric | How to query |
+|---|---|
+| Revenue | `SUM(CAST(get_json_object(timeseries_json, '$.NET_AMT') AS DOUBLE))` |
+| Units | `SUM(CAST(get_json_object(timeseries_json, '$.ITEM_QTY') AS DOUBLE))` — NEVER COUNT(*) |
+| Profit | `SUM(CAST(get_json_object(timeseries_json, '$.AGP_AMT') AS DOUBLE))` |
+| Margin | `AVG(CAST(get_json_object(timeseries_json, '$.AGP_RATE') AS DOUBLE)) * 100` |
+| AIV | `AVG(CAST(get_json_object(timeseries_json, '$.AIV') AS DOUBLE))` |
+| Markdown | `SUM(CAST(get_json_object(timeseries_json, '$.TOTAL_MARKDOWN_AMT') AS DOUBLE))` |
+| COGS | `SUM(CAST(get_json_object(timeseries_json, '$.COST_OF_GOODS_AMT') AS DOUBLE))` |
+
+> `summary_json` is always empty `{}` — ignore completely.
+
+| Column | Metric | How to use |
+|---|---|---|
+| `NET_AMT` | Net revenue $ | `SUM(NET_AMT)` |
+| `ITEM_QTY` | Units sold | `SUM(ITEM_QTY)` — **NEVER** `COUNT(*)` |
+| `AGP_AMT` | Gross profit $ | `SUM(AGP_AMT)` |
+| `AGP_RATE` | Margin % (as decimal) | `AVG(AGP_RATE) * 100` for display |
+| `AIV` | Average item value | `AVG(AIV)` |
+| `TOTAL_MARKDOWN_AMT` | Markdown $ | `SUM(TOTAL_MARKDOWN_AMT)` |
+| `COST_OF_GOODS_AMT` | COGS | `SUM(COST_OF_GOODS_AMT)` |
+| `GROSS_AMT` | Gross sales | `SUM(GROSS_AMT)` |
+| `SALES_MIX` | Sales mix % | `AVG(SALES_MIX)` |
+| `ECOMM_MIX` | E-commerce mix % | `AVG(ECOMM_MIX)` |
+
+> **CRITICAL:** `summary_json` is always empty `{}` — **ignore it completely**.
+> `timeseries_json` contains weekly metric snapshots — only use when explicitly asked for JSON-level detail.
+
+---
+
+## Time Columns
+
+| Column | Description |
+|---|---|
+| `FISCAL_YEAR_NBR` | Fiscal year (e.g. 2025, 2026) |
+| `FISCAL_WEEK_NBR` | Fiscal week number (1–53) |
+| `FISCAL_PERIOD_NBR` | Fiscal period (1–13) |
+| `FISCAL_QTR` | Fiscal quarter (1–4) |
+| `FISCAL_WEEK_NBR_LY` | Pre-computed: same week last year |
+| `FISCAL_YEAR_NBR_LY` | Pre-computed: same year last year |
+| `INCOMPLETE_WEEK_FLAG` | 0=complete, 1=incomplete. Do NOT filter by default. |
+
+---
+
+## Joining Instructions
+
+- **No joins needed** — all dimensions and metrics are in one denormalised table.
+- **Filter by name not ID:**
+  - CORRECT: `WHERE DEPARTMENT = 'Beverages'`
+  - WRONG: `WHERE DEPARTMENT_ID = 1`
+- **YoY comparison:** Always use `FISCAL_WEEK_NBR_LY` and `FISCAL_YEAR_NBR_LY` (pre-computed) for last-year matching. Do NOT manually subtract 1 from FISCAL_YEAR_NBR.
+- **YoY formula:** Always use `TRY_DIVIDE(cy - ly, ly) * 100` — never divide without TRY_DIVIDE.
+
+---
+
+## Table-Specific Exceptions
+
+### 1. Time Period Patterns
+
+**Last N Weeks (e.g. last 12 weeks):**
+```sql
+-- Get N most recent complete (year, week) pairs across ALL years
+WITH recent AS (
+  SELECT DISTINCT FISCAL_YEAR_NBR, FISCAL_WEEK_NBR
+  FROM box_ai_databrick_merch.default.upc_weekly_clean_unmasked
+  ORDER BY FISCAL_YEAR_NBR DESC, FISCAL_WEEK_NBR DESC
+  LIMIT 12  -- replace with N
+),
+-- LY = same weeks, prior year (use pre-computed columns)
+ly AS (
+  SELECT FISCAL_YEAR_NBR_LY AS FISCAL_YEAR_NBR, FISCAL_WEEK_NBR_LY AS FISCAL_WEEK_NBR
+  FROM box_ai_databrick_merch.default.upc_weekly_clean_unmasked
+  WHERE (FISCAL_YEAR_NBR, FISCAL_WEEK_NBR) IN (SELECT * FROM recent)
+  GROUP BY FISCAL_YEAR_NBR_LY, FISCAL_WEEK_NBR_LY
+)
+```
+
+**Year to Date (YTD):**
+```sql
+WITH max_wk AS (
+  SELECT MAX(FISCAL_WEEK_NBR) AS mw
+  FROM box_ai_databrick_merch.default.upc_weekly_clean_unmasked
+  WHERE FISCAL_YEAR_NBR = 2026
+)
+-- CY: FISCAL_YEAR_NBR = 2026 AND FISCAL_WEEK_NBR <= 14
+-- LY: FISCAL_YEAR_NBR = 2025 AND FISCAL_WEEK_NBR <= 14
+```
+
+**Previous Period (non-overlapping):**
+```sql
+-- CY = last N weeks, PP = N weeks immediately before CY
+WITH recent AS (... LIMIT N),
+prior AS (
+  SELECT DISTINCT FISCAL_YEAR_NBR, FISCAL_WEEK_NBR
+  FROM box_ai_databrick_merch.default.upc_weekly_clean_unmasked
+  WHERE (FISCAL_YEAR_NBR, FISCAL_WEEK_NBR) NOT IN (SELECT * FROM recent)
+  ORDER BY FISCAL_YEAR_NBR DESC, FISCAL_WEEK_NBR DESC
+  LIMIT N
+)
+```
+
+---
+
+### 2. Data Boundaries — CRITICAL
+
+| Year | Status | Notes |
+|---|---|---|
+| 2026 | **INCOMPLETE** | Wk 1-14 exist (through ~early April 2026) |
+| 2025 | Complete | 53 weeks |
+| 2024 | Complete | 52 weeks |
+
+> **NEVER** mix full-year and partial-year data in the same comparison.
+> Comparing 2026 (2 weeks) vs 2025 (53 weeks) directly gives false -96% declines.
+> Always cap both sides to the same week range.
+
+---
+
+### 3. Aggregation Rules
+
+- Always `GROUP BY` dimension + `SUM` metrics — never return row-level data.
+- For department/category rankings: `GROUP BY DEPARTMENT` + `SUM(NET_AMT)` + `ORDER BY` + `LIMIT`.
+- For "which grew/declined": always include BOTH CY and LY values + `TRY_DIVIDE(cy-ly, ly)*100` as pct_change.
+- For "which department grew sales but lost units": run TWO separate aggregations (one for NET_AMT, one for ITEM_QTY), then cross-reference.
+
+---
+
+### 4. NCRC / Price Group Questions
+
+- Use `NATIONAL_COMMON_RETAIL_CD` as the grouping column for price group analysis.
+- Use `NATIONAL_COMMON_RETAIL_CD_DSC` for the display name.
+- Always filter to a specific department/category when asking about NCRCs.
+
+---
+
+### 5. Brand / Item Level Questions
+
+- For brand ranking: `GROUP BY BRAND` + `SUM(NET_AMT)` or `SUM(ITEM_QTY)`.
+- For item level: `GROUP BY ITEM_DESC` or `GROUP BY UPC_NBR`.
+- For CIG analysis: `GROUP BY COMMON_ITEM_GROUP_CD, COMMON_ITEM_GROUP_DSC`.
+
+### 6. LY Week Offset — Important
+2026 fiscal calendar started 1 week later than 2025.
+FISCAL_WEEK_NBR_LY for 2026 Wk 1 = 2025 Wk 2 (not Wk 1).
+Always use pre-computed FISCAL_WEEK_NBR_LY and FISCAL_YEAR_NBR_LY columns.
+NEVER manually do FISCAL_YEAR_NBR - 1 for LY comparison.
+
+### 7. Aggregate/Rollup Rows
+Some rows have NULL CATEGORY, CLASS, BRAND, ITEM_DESC.
+These are department-level or division-level rollup rows.
+Always filter with WHERE DEPARTMENT IS NOT NULL AND CATEGORY IS NOT NULL
+when doing category/class/brand level analysis.
+---
+
+## General Rules
+
+1. **Direct columns only** — NET_AMT, ITEM_QTY, AGP_AMT, AGP_RATE, AIV are plain columns. Never wrap them in `get_json_object()`.
+2. **Units = SUM(ITEM_QTY)** — never COUNT(*) for units.
+3. **Revenue = SUM(NET_AMT)** — always.
+4. **Same time window** — all numbers in one result set must use identical week ranges.
+5. **Label partial periods** — if showing 2026 YTD, label as "YTD Wk 1-2" not just "2026".
+6. **TRY_DIVIDE** — always use for any division operation to avoid divide-by-zero errors.
+
+---
+
+## Examples
+
+> **Question 1:**
+> Which departments grew in sales but lost units in last 12 weeks?
+
+**Hint:**
+Make TWO separate aggregations from `upc_weekly_clean_unmasked`:
+1. Get `SUM(NET_AMT)` by DEPARTMENT for last 12 weeks CY vs LY using `FISCAL_WEEK_NBR_LY` + `FISCAL_YEAR_NBR_LY`.
+2. Get `SUM(ITEM_QTY)` by DEPARTMENT for last 12 weeks CY vs LY using same LY columns.
+Cross-reference: departments where NET_AMT CY > LY AND ITEM_QTY CY < LY.
+This means price/AIV-driven growth — flag it clearly.
+
+---
+
+> **Question 2:**
+> Which category showed most degrowth in Beverages last 26 weeks?
+
+**Hint:**
+Filter `WHERE DEPARTMENT = 'Beverages'`. Group by CATEGORY.
+Get `SUM(NET_AMT)` CY and LY using `FISCAL_WEEK_NBR_LY`/`FISCAL_YEAR_NBR_LY`.
+Use `TRY_DIVIDE(cy - ly, ly) * 100` as pct_change. Order by pct_change ASC. LIMIT 1.
+
+---
+
+> **Question 3:**
+> Show weekly revenue trend for Carbonated Soft Drinks last 52 weeks.
+
+**Hint:**
+Get last 52 `(FISCAL_YEAR_NBR, FISCAL_WEEK_NBR)` pairs ordered DESC.
+Group by FISCAL_YEAR_NBR, FISCAL_WEEK_NBR within CATEGORY = 'Carbonated Soft Drinks'.
+Return `SUM(NET_AMT)` per week. Also get LY using `FISCAL_YEAR_NBR_LY`, `FISCAL_WEEK_NBR_LY`.

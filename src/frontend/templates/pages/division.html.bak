@@ -1,0 +1,331 @@
+{% extends "layout/base.html" %}
+{% block title %}Division Overview{% endblock %}
+{% block content %}
+<script>
+  window.PAGE_PERIOD_LABEL = "{{ period_label }}";
+  window.PAGE_FILTER_CONFIG = { level: 'division', dept_id: null, time_period: '{{ period }}', comparison: '{{ comparison }}' };
+
+  window.PAGE_DEPTS = {{ all_depts | tojson }};
+  window.PAGE_CATS = [];
+  window.PAGE_CLASSES = [];
+  window.PAGE_LEVEL = 'division';
+  window.PAGE_DIVISION = "{{ division_name }}";
+</script>
+
+<nav class="breadcrumb"><span class="bc-current" style="color:var(--blue-600);font-weight:700">Division Overview</span>
+</nav>
+
+<div class="page-header">
+  <div>
+    <div class="page-title">Division Performance Overview</div>
+    <div class="page-sub">{{ division_name }} &middot; {{ period_label }} &middot; Data through week ending {{
+      rows[0].max_week_dt if rows else '' }}</div>
+  </div>
+  <div class="page-meta" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <select class="btn-outline" id="divPeriodSel" style="cursor:pointer">
+      <option value="year_to_date"  {% if period=='year_to_date'  %}selected{% endif %}>Year to Date</option>
+      <option value="last_52_weeks" {% if period=='last_52_weeks' %}selected{% endif %}>Last 52 Weeks</option>
+      <option value="last_26_weeks" {% if period=='last_26_weeks' %}selected{% endif %}>Last 26 Weeks</option>
+      <option value="last_12_weeks" {% if period=='last_12_weeks' %}selected{% endif %}>Last 12 Weeks</option>
+    </select>
+    <select class="btn-outline" id="divCompSel" style="cursor:pointer"></select>
+    <button class="btn-outline" onclick="Dashboard.exportCSV()">&#8595; CSV</button>
+    <button class="btn-outline" id="divFilterBtn" onclick="UFilter.toggle()"
+      style="display:flex;align-items:center;gap:6px">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+      </svg> Filters
+    </button>
+  </div>
+</div>
+<script>document.addEventListener('DOMContentLoaded',function(){ UFilter.initPageCompSel('divPeriodSel','divCompSel'); });</script>
+
+<!-- KPI Cards -->
+<div class="kpi-grid" id="kpiGrid"></div>
+
+<!-- Secondary cards -->
+<div class="secondary-grid">
+  <div class="info-card">
+    <div class="info-card-title">Top Departments by Revenue</div>
+    <div id="topDeptList"></div>
+  </div>
+  <div class="info-card">
+    <div class="info-card-title">Contribution Analysis</div>
+    <div id="contribSummary"></div>
+  </div>
+  <div class="info-card">
+    <div class="info-card-title">Market Share Summary</div>
+    <div id="mktSummary"></div>
+  </div>
+  <div class="info-card">
+    <div class="info-card-title">Signals</div>
+    <div style="font-size:11.5px;color:var(--gray-600);line-height:1.7" id="signalCard">
+      Live data from Unity Catalog.<br>
+      <a style="color:var(--blue-600);cursor:pointer;font-weight:500"
+        onclick="chatbot.ask('What are the top 3 risks to monitor this week?')">Ask AI Analyst &rarr;</a>
+    </div>
+  </div>
+</div>
+
+<!-- Charts row -->
+<div class="charts-row" id="chartsRow">
+  <div class="chart-card">
+    <div class="chart-card-title">Revenue by Department</div>
+    <div class="chart-card-sub">CY vs LY &middot; YTD</div>
+    <div id="chartRevBar" style="max-height:200px;overflow-y:auto;overflow-x:hidden"></div>
+  </div>
+  <div class="chart-card">
+    <div class="chart-card-title">Market Share Distribution</div>
+    <div class="chart-card-sub">Food market share &middot; % share</div>
+    <div id="chartMktPie" style="height:200px;display:flex;align-items:center;justify-content:center"></div>
+  </div>
+  <div class="chart-card">
+    <div class="chart-card-title">Contribution % Ranking</div>
+    <div class="chart-card-sub">Sales % Change vs LY &middot; All departments</div>
+    <div id="chartAgpBar" style="max-height:200px;overflow-y:auto;overflow-x:hidden"></div>
+  </div>
+</div>
+
+<!-- Heatmap + Table -->
+<div class="section-card">
+  <div class="section-top">
+    <div>
+      <div class="section-title">Department Performance Heatmap</div>
+      <div class="section-sub" id="heatmapSub">Darker = stronger performance &middot; Hover tile for AI questions
+        &middot; Click to open Department view</div>
+    </div>
+    <div class="section-controls">
+      <button class="view-btn active" id="btnHeatmap" onclick="Dashboard.setView('heatmap')">Heatmap</button>
+      <button class="view-btn" id="btnTable" onclick="Dashboard.setView('table')">Table</button>
+    </div>
+  </div>
+  <div class="metric-tabs" id="metricTabs"></div>
+  <div class="hm-legend" id="hmLegend">
+    <span class="legend-lbl">Low</span>
+    <div class="legend-scale">
+      <div class="ls b1"></div>
+      <div class="ls b2"></div>
+      <div class="ls b3"></div>
+      <div class="ls b4"></div>
+      <div class="ls b5"></div>
+      <div class="ls b6"></div>
+      <div class="ls b7"></div>
+    </div>
+    <span class="legend-lbl">High</span>
+    <span class="legend-range" id="legendRange"></span>
+  </div>
+  <div class="heatmap-grid" id="heatmapGrid"></div>
+  <div id="tableView" style="display:none">
+    <div class="table-filter-bar" id="tableFilterBar"></div>
+    <div class="tbl-wrap">
+      <table class="data-table">
+        <thead id="tableHead"></thead>
+        <tbody id="tableBody"></tbody>
+        <tfoot id="tableFoot"></tfoot>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Supporting Visuals -->
+<div class="section-card">
+  <div class="section-top">
+    <div>
+      <div class="section-title">Supporting Visuals</div>
+      <div class="section-sub">Click any card to get AI-powered analysis</div>
+    </div>
+  </div>
+  <div class="sv-grid">
+    <div class="sv-card" onclick="StoreSales.open({level:'division'})">
+      <div class="sv-card-hdr">
+        <div class="sv-card-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--blue-600)"
+            stroke-width="2.2">
+            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            <polyline points="9 22 9 12 15 12 15 22" />
+          </svg></div>
+        <div>
+          <div class="sv-card-title">Store Sales Details</div>
+          <div class="sv-card-sub">Revenue &middot; Units &middot; AGP by Store</div>
+        </div>
+      </div>
+      <div class="sv-card-inner">
+        <div class="sv-card-inner-title">View All Stores</div>
+        <div class="sv-card-inner-sub">Performance &middot; CY vs LY &middot; All Districts</div>
+      </div>
+    </div>
+    <div class="sv-card" onclick="WeeklyTrends.open({level:'division',period:(window.PAGE_FILTER_CONFIG||{}).time_period,comparison:(window.PAGE_FILTER_CONFIG||{}).comparison})">
+      <div class="sv-card-hdr">
+        <div class="sv-card-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--blue-600)"
+            stroke-width="2.2">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+          </svg></div>
+        <div>
+          <div class="sv-card-title">Weekly Department Trends</div>
+          <div class="sv-card-sub">Sales &middot; Units &middot; AGP by Week</div>
+        </div>
+      </div>
+      <div class="sv-card-empty">Click to view weekly trends</div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+  /* PAGE: division | BUILD: v1774422760 */
+  (function () {
+    var rows = {{ rows| tojson
+  }};
+  var divName = "{{ division_name }}";
+  var period = "{{ period }}";
+  {% raw %}
+
+  /* KPI Cards */
+  KPI.renderFromRows('kpiGrid', rows, divName, { includeMarketShare: true });
+
+  /* Secondary */
+  (function () {
+    var sKey = 'SALES_P2', aKey = 'AGP_PCT_P2', mKey = 'MARKET_SHARE_FOOD_P2';
+    var sorted = rows.slice().sort(function (a, b) { return (parseFloat(b[sKey]) || 0) - (parseFloat(a[sKey]) || 0); });
+    var topEl = document.getElementById('topDeptList');
+    if (topEl) topEl.innerHTML = sorted.slice(0, 5).map(function (r, i) {
+      var nm = (r.Department || 'Dept ' + r.DEPARTMENT_ID).trim();
+      var rank = ['1st', '2nd', '3rd', '4th', '5th'][i] || '';
+      return '<div class="info-row"><span style="display:flex;align-items:center;gap:6px"><span style="font-size:10px;color:var(--gray-400);min-width:24px">' + rank + '</span>' + nm + '</span><span class="val">' + KPI.fmtINR(r[sKey]) + '</span></div>';
+    }).join('');
+
+    var agpAvg = KPI.avg(rows, aKey), agpLY = KPI.avg(rows, 'AGP_PCT_P1');
+    var pts = !isNaN(agpLY) ? (agpAvg - agpLY) : null;
+    var contEl = document.getElementById('contribSummary');
+    if (contEl) contEl.innerHTML =
+      '<div class="info-row"><span>Avg Contribution %</span><span class="val">' + KPI.fmtPct(agpAvg) + '</span></div>' +
+      (pts !== null ? '<div class="info-row"><span>vs Last Year</span><span class="val ' + (pts >= 0 ? 'up-txt' : 'dn-txt') + '">' + (pts >= 0 ? '+' : '') + pts.toFixed(2) + ' pts</span></div>' : '') +
+      '<div class="info-row"><span>Best department</span><span class="val" style="font-size:11px">' + ((function () { var best = rows.slice().sort(function (a, b) { return (parseFloat(b[aKey]) || 0) - (parseFloat(a[aKey]) || 0); })[0]; return best ? (best.Department || 'Dept ' + best.DEPARTMENT_ID) : '—'; })()) + '</span></div>';
+
+    var msTop = rows.slice().sort(function (a, b) { return (parseFloat(b[mKey]) || 0) - (parseFloat(a[mKey]) || 0); })[0];
+    var mktEl = document.getElementById('mktSummary');
+    if (mktEl) mktEl.innerHTML =
+      '<div class="info-row"><span>Avg Food Share</span><span class="val">' + KPI.fmtPct(KPI.avg(rows, mKey)) + '</span></div>' +
+      (msTop ? '<div class="info-row"><span>Leader</span><span class="val up-txt">' + (msTop.Department || 'Dept ' + msTop.DEPARTMENT_ID) + ' ' + KPI.fmtPct(parseFloat(msTop[mKey])) + '</span></div>' : '') +
+      '<div class="info-row"><span>Departments tracked</span><span class="val">' + rows.length + '</span></div>';
+  })();
+
+  /* SVG Charts */
+  (function () {
+    var sorted = rows.slice().sort(function (a, b) { return (parseFloat(b.SALES_P2) || 0) - (parseFloat(a.SALES_P2) || 0); });
+    var maxRev = parseFloat(sorted[0] && sorted[0].SALES_P2) || 1;
+
+    /* Revenue CY vs LY bar chart */
+    var revEl = document.getElementById('chartRevBar');
+    if (revEl) {
+      var pw = revEl.offsetWidth || 300, lw = 68, rw = 44, bw = pw - lw - rw - 8, bh = 11, lyh = 8, rowH = bh + lyh + 20;
+      var maxRevD = Math.max.apply(null, sorted.map(function (r) { return parseFloat(r.SALES_P2) || 0; })) || 1;
+      var items = sorted.slice(0, 8), svgH = items.length * rowH + 14;
+      var svg = '<svg width="100%" height="' + svgH + '" viewBox="0 0 ' + pw + ' ' + svgH + '" xmlns="http://www.w3.org/2000/svg">';
+      svg += '<defs><linearGradient id="grad1" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#2563eb"/><stop offset="100%" stop-color="#60a5fa"/></linearGradient>' +
+        '<linearGradient id="grad1ly" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#e2e8f0"/><stop offset="100%" stop-color="#f1f5f9"/></linearGradient></defs>';
+      items.forEach(function (r, i) {
+        var dId = String(r.DEPARTMENT_ID || '').trim();
+        var nm = (r.Department || '').replace(/department\s*/i, '').trim();
+        var cy = parseFloat(r.SALES_P2) || 0, ly = parseFloat(r.SALES_P1) || 0;
+        var cyw = Math.max(4, Math.round(cy / maxRevD * bw)), lyw = Math.max(4, Math.round(ly / maxRevD * bw));
+        var chg = ly > 0 ? ((cy - ly) / ly * 100) : 0, cc = chg >= 0 ? '#16a34a' : '#dc2626', y = i * rowH + 6;
+        svg += '<text x="0" y="' + (y + 8) + '" font-size="9" font-weight="700" fill="#374151" font-family="DM Sans,sans-serif">' + (dId ? 'D' + dId : nm.slice(0, 5)) + '</text>';
+        svg += '<text x="0" y="' + (y + 18) + '" font-size="8" fill="#94a3b8" font-family="DM Sans,sans-serif">' + nm.slice(0, 10) + '</text>';
+        svg += '<rect x="' + lw + '" y="' + (y + 2) + '" width="' + bw + '" height="' + bh + '" fill="#f1f5f9" rx="2"/>';
+        svg += '<rect x="' + lw + '" y="' + (y + 2) + '" width="' + cyw + '" height="' + bh + '" fill="url(#grad1)" rx="2" style="transform-box:fill-box;transform-origin:0 50%;animation:svgBarSlide .6s cubic-bezier(0.22,1,0.36,1) '+(i*70)+'ms both"/>';
+        svg += '<rect x="' + lw + '" y="' + (y + bh + 5) + '" width="' + bw + '" height="' + lyh + '" fill="#f8fafc" rx="2"/>';
+        svg += '<rect x="' + lw + '" y="' + (y + bh + 5) + '" width="' + lyw + '" height="' + lyh + '" fill="url(#grad1ly)" rx="2" style="transform-box:fill-box;transform-origin:0 50%;animation:svgBarSlide .6s cubic-bezier(0.22,1,0.36,1) '+(i*70+120)+'ms both"/>';
+        svg += '<text x="' + (lw + bw + 4) + '" y="' + (y + bh - 1) + '" font-size="9" font-weight="700" fill="' + cc + '" font-family="DM Sans,sans-serif">' + (chg >= 0 ? '+' : '') + chg.toFixed(1) + '%</text>';
+      });
+      var ley = items.length * rowH + 4;
+      svg += '<rect x="' + lw + '" y="' + ley + '" width="12" height="5" fill="url(#grad1)" rx="1"/>';
+      svg += '<text x="' + (lw + 16) + '" y="' + (ley + 5) + '" font-size="8" fill="#94a3b8" font-family="DM Sans,sans-serif">CY</text>';
+      svg += '<rect x="' + (lw + 36) + '" y="' + ley + '" width="12" height="5" fill="url(#grad1ly)" rx="1"/>';
+      svg += '<text x="' + (lw + 52) + '" y="' + (ley + 5) + '" font-size="8" fill="#94a3b8" font-family="DM Sans,sans-serif">LY</text>';
+      svg += '</svg>'; revEl.innerHTML = svg;
+    }
+    /* Market share donut */
+    var pieEl = document.getElementById('chartMktPie');
+    if (pieEl) {
+      var mKey = 'MARKET_SHARE_FOOD_P2';
+      var pieData = sorted.slice(0, 6).map(function (r) {
+        return { name: (r.Department || 'D' + r.DEPARTMENT_ID).replace(/department\s*/i, '').trim().slice(0, 6), val: parseFloat(r[mKey]) || 0 };
+      }).filter(function (d) { return d.val > 0; });
+      var total = pieData.reduce(function (s, d) { return s + d.val; }, 0); if (!total || !isFinite(total) || total <= 0) { pieEl.innerHTML = '<div style="text-align:center;color:#94a3b8;font-size:11px;padding:20px">No market share data</div>'; return; } total = total || 1;
+      var colors = ['#2563eb', '#3b82f6', '#60a5fa', '#93c5fd', '#1d4ed8', '#1e3a8a'];
+      var cx = 80, cy2 = 90, r = 65, ir = 38;
+      var svgP = '<svg width="260" height="180" viewBox="0 0 260 180" xmlns="http://www.w3.org/2000/svg">';
+      var angle = -Math.PI / 2;
+      pieData.forEach(function (d, i) {
+        var sweep = d.val / total * 2 * Math.PI;
+        var x1 = cx + r * Math.cos(angle), y1 = cy2 + r * Math.sin(angle);
+        var x2 = cx + r * Math.cos(angle + sweep), y2 = cy2 + r * Math.sin(angle + sweep);
+        var xi = cx + ir * Math.cos(angle), yi = cy2 + ir * Math.sin(angle);
+        var xi2 = cx + ir * Math.cos(angle + sweep), yi2 = cy2 + ir * Math.sin(angle + sweep);
+        var large = sweep > Math.PI ? 1 : 0;
+        svgP += '<path d="M' + xi + ' ' + yi + ' L' + x1 + ' ' + y1 + ' A' + r + ' ' + r + ' 0 ' + large + ' 1 ' + x2 + ' ' + y2 + ' L' + xi2 + ' ' + yi2 + ' A' + ir + ' ' + ir + ' 0 ' + large + ' 0 ' + xi + ' ' + yi + 'Z" fill="' + colors[i % colors.length] + '" stroke="#fff" stroke-width="1.5" style="transform-origin:'+cx+'px '+cy2+'px;animation:pieSliceIn .45s cubic-bezier(0.22,1,0.36,1) '+(i*60)+'ms both"/>';
+        angle += sweep;
+      });
+      /* Centre text */
+      var avgPct = pieData.length > 0 ? total / pieData.length : 0;
+      svgP += '<text x="' + cx + '" y="' + (cy2 - 4) + '" text-anchor="middle" font-size="13" font-weight="700" fill="#0f172a" font-family="DM Sans,sans-serif">' + (isFinite(avgPct) ? KPI.fmtPct(avgPct) : '—') + '</text>';
+      svgP += '<text x="' + cx + '" y="' + (cy2 + 10) + '" text-anchor="middle" font-size="9" fill="#94a3b8" font-family="DM Sans,sans-serif">Avg</text>';
+      /* Legend */
+      var lx = 170, ly2 = 20;
+      pieData.forEach(function (d, i) {
+        svgP += '<rect x="' + lx + '" y="' + (ly2 + i * 22) + '" width="9" height="9" rx="2" fill="' + colors[i % colors.length] + '"/>';
+        svgP += '<text x="' + (lx + 13) + '" y="' + (ly2 + i * 22 + 8) + '" font-size="10" fill="#334155" font-family="DM Sans,sans-serif">' + d.name + '</text>';
+        svgP += '<text x="245" y="' + (ly2 + i * 22 + 8) + '" font-size="10" font-weight="600" fill="#0f172a" text-anchor="end" font-family="DM Sans,sans-serif">' + KPI.fmtPct(d.val, 1) + '</text>';
+      });
+      svgP += '</svg>';
+      pieEl.innerHTML = svgP;
+    }
+
+    /* Revenue Growth % vs LY — horizontal bar chart with real variance */
+    var agpEl = document.getElementById('chartAgpBar');
+    if (agpEl) {
+      setTimeout(function () {
+        /* Sort by SALES_PCT_CHG — this has real variance (25%–79%) */
+        var sorted2 = rows.slice().sort(function (a, b) {
+          return (parseFloat(b.SALES_PCT_CHG) || 0) - (parseFloat(a.SALES_PCT_CHG) || 0);
+        });
+        var items = sorted2.slice(0, 5);
+        var maxChg = Math.max.apply(null, items.map(function (r) { return Math.abs(parseFloat(r.SALES_PCT_CHG) || 0); })) || 1;
+        var aw = agpEl.offsetWidth || 260;
+        var lW = 58, valW = 40, barW = aw - lW - valW - 4;
+        var bh = 18, gap = 10;
+        var svgH = items.length * (bh + gap) + 8;
+        var svg = '<svg width="100%" height="' + svgH + '" viewBox="0 0 ' + aw + ' ' + svgH + '" xmlns="http://www.w3.org/2000/svg" style="display:block">';
+        items.forEach(function (r, i) {
+          var nm = (r.Department || 'Dept').replace(/department\s*/i, 'Dept ').trim().slice(0, 8);
+          var chg = parseFloat(r.SALES_PCT_CHG) || 0;
+          var fill = Math.max(4, Math.round(Math.abs(chg) / maxChg * barW));
+          var col = chg >= 0 ? '#2563eb' : '#dc2626';
+          var y = i * (bh + gap);
+          svg += '<text x="0" y="' + (y + bh - 3) + '" font-size="9.5" fill="#64748b" font-family="DM Sans,sans-serif">' + nm + '</text>';
+          svg += '<rect x="' + lW + '" y="' + y + '" width="' + barW + '" height="' + bh + '" fill="#f1f5f9" rx="3"/>';
+          svg += '<rect x="' + lW + '" y="' + y + '" width="' + fill + '" height="' + bh + '" fill="' + col + '" rx="3" style="transform-box:fill-box;transform-origin:0 50%;animation:svgBarSlide .5s cubic-bezier(0.22,1,0.36,1) '+(i*60)+'ms both"/>';
+          svg += '<text x="' + (aw - 2) + '" y="' + (y + bh - 3) + '" text-anchor="end" font-size="9.5" font-weight="600" fill="' + col + '" font-family="DM Sans,sans-serif">' + (chg >= 0 ? '+' : '') + chg.toFixed(1) + '%</text>';
+        });
+        svg += '</svg>';
+        agpEl.innerHTML = svg;
+      }, 50);
+    }
+  })();
+
+  /* Dashboard init */
+  Dashboard.init({
+    level: 'division', rows: rows, nameField: 'Department', idField: 'DEPARTMENT_ID',
+    period: period, navUrl: '/department?id=',
+    chatContext: 'Division: ' + rows.length + ' departments, period: ' + period
+  });
+
+  chatbot.setContext('You are analysing ' + divName + ' division. Period: ' + period + '. ' +
+    rows.length + ' departments. Revenue: ' + KPI.fmtINR(KPI.sum(rows, 'SALES_P2')) +
+    '. Avg AGP: ' + KPI.fmtPct(KPI.avg(rows, 'AGP_PCT_P2')) + '.');
+}) ();
+
+  {% endraw %}
+</script>
+{% endblock %}

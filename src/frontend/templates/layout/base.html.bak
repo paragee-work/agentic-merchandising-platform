@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-cache,no-store,must-revalidate" />
+  <title>{% block title %}Analytics{% endblock %} — Dashboard</title>
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Global CSS -->
+  <link rel="stylesheet" href="/static/css/variables.css?v=1776695530" />
+  <link rel="stylesheet" href="/static/css/main.css?v=1776695530" />
+
+  <!-- Component CSS -->
+  <link rel="stylesheet" href="/static/js/components/product/product-table.css?v=1776695530">
+  <link rel="stylesheet" href="/static/js/components/kpi/kpi.css?v=1776695530" />
+  <link rel="stylesheet" href="/static/js/components/heatmap/heatmap.css?v=1776695530" />
+  <link rel="stylesheet" href="/static/js/components/chatbot/chatbot.css?v=1779361167" />
+  <link rel="stylesheet" href="/static/js/components/nav/nav.css?v=1776695530" />
+
+  {% block extra_head %}{% endblock %}
+</head>
+
+<body>
+
+  <!-- ── Full-page loading overlay — hidden by PageLoader.done() once data is rendered ── -->
+  <div id="pageLoadOverlay">
+    <div class="page-loader-spinner"></div>
+    <div class="page-loader-text">Loading</div>
+  </div>
+  <script>
+    window.PageLoader = {
+      done: function() {
+        var ov = document.getElementById('pageLoadOverlay');
+        if (!ov) return;
+        ov.style.opacity = '0';
+        setTimeout(function() { if (ov && ov.parentNode) ov.parentNode.removeChild(ov); }, 320);
+      }
+    };
+    /* Failsafe: auto-hide after 6s so a broken page never stays stuck */
+    setTimeout(function() { window.PageLoader && window.PageLoader.done(); }, 6000);
+  </script>
+
+  {% include 'components/header.html' %}
+
+  <main class="page-main">
+    {% block content %}{% endblock %}
+  </main>
+
+  <!-- Chatbot panel (shared) -->
+  {% include 'components/chatbot.html' %}
+
+  <!-- Shared utilities (load first — other components depend on these) -->
+  <script src="/static/js/utils/format.js?v=1776695530"></script>
+
+  <!-- Shared JS components -->
+  <script src="/static/js/components/nav/searchable-select.js"></script>
+  <script src="/static/js/components/kpi/kpi.js?v=1779361152"></script>
+  <script src="/static/js/components/heatmap/heatmap.js?v=1776695530"></script>
+  <script src="/static/js/components/chatbot/chatbot.js?v=1779361166"></script>
+  <script src="/static/js/components/chatbot/contextual_agent.js?v=1779361166"></script>
+
+  <!-- ── Chatbot feature extensions (load after chatbot.js) ── -->
+  <script src="/static/js/components/chatbot/chat-charts.js"></script>
+  <script src="/static/js/components/chatbot/chat-upload.js"></script>
+  <script src="/static/js/components/chatbot/chat-export.js"></script>
+
+  <script src="/static/js/components/nav/nav.js?v=1776695530"></script>
+  <script src="/static/js/components/trends/trends-data.js?v=1776695530"></script>
+  <script src="/static/js/components/weekly-trends/weekly-trends.js?v=1776695530"></script>
+  <script src="/static/js/components/store-sales/store-sales.js?v=1776695530"></script>
+  <script src="/static/js/components/trend/trend-modal.js?v=1776695530"></script>
+  <script src="/static/js/components/product/product-table.js?v=1776695530"></script>
+  <script src="/static/js/components/upc-modal/upc-modal.js?v=1776695530"></script>
+  <script src="/static/js/dashboard/api-client.js?v=1776695530"></script>
+  <script src="/static/js/dashboard/dashboard.js?v=1776695530"></script>
+  <script>document.addEventListener("DOMContentLoaded", function () { if (window.SearchableSelect) SearchableSelect.initAll(); });</script>
+
+  {% block extra_scripts %}{% endblock %}
+
+  <!-- ── Universal Filter Panel ── -->
+  <div id="uFilterPanel"
+    style="display:none;position:fixed;top:52px;right:0;width:300px;height:calc(100vh - 52px);background:#fff;border-left:1.5px solid var(--gray-200);box-shadow:-8px 0 40px rgba(0,0,0,.12);z-index:1002;flex-direction:column;font-family:DM Sans,sans-serif">
+    <!-- Header -->
+    <div
+      style="padding:16px 18px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #f1f5f9;flex-shrink:0">
+      <span style="font-size:13px;font-weight:700;color:#0f172a">Filters</span>
+      <button onclick="UFilter.close()"
+        style="background:none;border:none;cursor:pointer;color:#94a3b8;font-size:20px;line-height:1">&times;</button>
+    </div>
+    <!-- Body — filled by UFilter._build() -->
+    <div id="uFilterBody" style="padding:14px 18px;display:flex;flex-direction:column;gap:14px;flex:1;overflow-y:auto">
+    </div>
+    <!-- Footer -->
+    <div style="padding:14px 18px;border-top:1px solid var(--gray-100);display:flex;gap:8px;flex-shrink:0">
+      <button onclick="UFilter.reset()"
+        style="flex:1;padding:9px 8px;border:1px solid var(--gray-200);border-radius:7px;background:#fff;font-family:inherit;font-size:12px;cursor:pointer;color:#64748b">Reset Filters</button>
+      <button onclick="UFilter.apply()"
+        style="flex:2;padding:9px 8px;border:none;border-radius:7px;background:#2563eb;color:#fff;font-family:inherit;font-size:12.5px;font-weight:700;cursor:pointer">Apply Filters</button>
+    </div>
+  </div>
+  <script src="/static/js/utils/ufilter.js"></script>
+
+</body>
+
+</html>
